@@ -1,0 +1,45 @@
+{
+  "_note": "初始经验值，来源：分工与任务卡.md 接口速查。肩髋30/转体32采用任务卡版本；README的32/38未采用。待D交付标注样本后由 rules.calibrate 复标覆盖本文件。",
+  "features": {
+    "swing_arc": {
+      "min": 90,
+      "unit": "deg",
+      "direction": "gte"
+    },
+    "elbow_change": {
+      "min": 55,
+      "unit": "deg",
+      "direction": "gte"
+    },
+    "hip_shoulder_sep": {
+      "min": 30,
+      "unit": "deg",
+      "direction": "gte"
+    },
+    "rotation_amp": {
+      "min": 32,
+      "unit": "deg",
+      "direction": "gte"
+    },
+    "stability": {
+      "min": 0.78,
+      "unit": "0-1",
+      "direction": "gte"
+    }
+  },
+  "weights": {
+    "amplitude": 0.4,
+    "rotation": 0.4,
+    "stability": 0.2
+  },
+  "subweights": {
+    "amplitude": {
+      "swing_arc": 0.6,
+      "elbow_change": 0.4
+    },
+    "rotation": {
+      "hip_shoulder_sep": 0.55,
+      "rotation_amp": 0.45
+    }
+  }
+}
