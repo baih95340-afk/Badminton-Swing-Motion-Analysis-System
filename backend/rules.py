@@ -24,18 +24,13 @@ FEATURE_KEYS = (
     "stability",
 )
 
+# 五条文案与旧版逐字一致；key 改为对应的子特征，便于按薄弱项精确命中。
 TIP_POOL = {
-    "amplitude": [
-        "注意充分后引，击球后完成随挥",
-        "手臂过于僵硬，注意伸肘发力",
-    ],
-    "rotation": [
-        "击球时髋部先于肩部转动，用转体带动手臂",
-        "击球瞬间让肩线跟随髋线一起转正",
-    ],
-    "stability": [
-        "角度曲线波动较大，放慢挥拍并保持躯干稳定",
-    ],
+    "swing_arc": "注意充分后引，击球后完成随挥",
+    "elbow_change": "手臂过于僵硬，注意伸肘发力",
+    "hip_shoulder_sep": "击球时髋部先于肩部转动，用转体带动手臂",
+    "rotation_amp": "击球瞬间让肩线跟随髋线一起转正",
+    "stability": "角度曲线波动较大，放慢挥拍并保持躯干稳定",
 }
 GENERAL_TIP = "按引拍-击球-随挥的完整节奏重复练习后再测"
 
@@ -87,12 +82,36 @@ def _dimension_score(features, thresholds, dimension):
     return round(score * SCORE_SCALE, 1), score >= 1.0
 
 
-def _make_tips(failed):
-    """按命中的薄弱维度给 2-3 条可照做的提示。"""
+# 维度 -> 子特征 -> 提示键；提示键与 TIP_POOL 的键一致
+SUBFEATURE_TIPS = {
+    "amplitude": {"swing_arc": "swing_arc", "elbow_change": "elbow_change"},
+    "rotation": {
+        "hip_shoulder_sep": "hip_shoulder_sep",
+        "rotation_amp": "rotation_amp",
+    },
+}
+
+
+def _make_tips(features, thresholds, failed):
+    """按命中的薄弱子特征给 2-3 条可照做的提示。
+
+    规则：某维度未达标时，逐个检查它的子特征；哪个子特征没到阈值，
+    就给对应的那一条提示（不再整维度一次性给全部文案）。这样两个
+    rotation 得分接近但薄弱点不同的动作，会拿到不同的提示。
+    子特征是否达标仍用 thresholds.json 的 min 判断，不新增硬编码阈值。
+    """
+    cfg = thresholds["features"]
     tips = []
     for dimension in ("amplitude", "rotation", "stability"):
-        if dimension in failed:
-            tips.extend(TIP_POOL[dimension])
+        if dimension not in failed:
+            continue
+        if dimension == "stability":
+            tips.append(TIP_POOL["stability"])
+            continue
+        for name, tip_key in SUBFEATURE_TIPS[dimension].items():
+            value = _feature(features, name)
+            if value < float(cfg[name]["min"]):
+                tips.append(TIP_POOL[tip_key])
         if len(tips) >= 3:
             break
     if not failed:
@@ -142,7 +161,7 @@ def judge(features, thresholds=None):
         "total": round(total, 1),
         "level": level,
         "dimensions": dimensions,
-        "tips": _make_tips(failed),
+        "tips": _make_tips(features, thresholds, failed),
         "hits": hits,
     }
 
@@ -189,7 +208,20 @@ if __name__ == "__main__":
     changed["features"]["swing_arc"]["min"] = 130
     assert judge(good_case, changed)["level"] == LEVEL_TWO_GOOD
 
+    # rotation 薄弱点不同：hip_shoulder_sep 低 vs rotation_amp 低 -> 提示应不同
+    hip_weak = dict(good_case, hip_shoulder_sep=10, rotation_amp=45)
+    rot_weak = dict(good_case, hip_shoulder_sep=40, rotation_amp=10)
+    hip_v = judge(hip_weak, cfg)
+    rot_v = judge(rot_weak, cfg)
+    assert hip_v["level"] == LEVEL_TWO_GOOD, hip_v
+    assert rot_v["level"] == LEVEL_TWO_GOOD, rot_v
+    assert "髋部先于肩部" in hip_v["tips"][0], hip_v["tips"]
+    assert "肩线跟随髋线" in rot_v["tips"][0], rot_v["tips"]
+    assert hip_v["tips"][0] != rot_v["tips"][0]
+
     print("poor:", poor_verdict["level"], poor_verdict["total"])
     print("good:", good_verdict["level"], good_verdict["total"])
     print("changed threshold ->", judge(good_case, changed)["level"])
+    print("hip-weak tip:", hip_v["tips"][0])
+    print("rot-weak tip:", rot_v["tips"][0])
     print("self-test passed")
