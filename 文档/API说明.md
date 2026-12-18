@@ -1,8 +1,8 @@
 # API 说明（成员 B 交付物）
 
 > 本文只依据项目资产里的 `backend/app.py` 与《分工与任务卡》的「接口速查 / 接口细节」编写。
-> **未做联调验证**：当前缺少 A 负责的 `features.py`、`pose_estimator.py`，后端尚不能启动。
-> `demo=good/ok/poor` 三档分别返回优秀 / 良好 / 待改进是任务卡的验收要求，实际结果取决于 A 的合成数据实现，目前未验证。
+> **联调状态（2026-12-18）**：A 已交付 `features.py`、`pose_estimator.py`，后端可启动；合成数据链路已实测通过（见文末）。真实视频链路仍待在装有 MediaPipe 的机器上用 `data/samples/` 实拍样本补测。
+> `demo=good/ok/poor` 三档已实测分别返回优秀 / 良好 / 待改进，符合任务卡验收要求。
 
 ## 基础信息
 
@@ -150,8 +150,14 @@ HTTP 状态码 404。
 - `verdict.tips`：2–3 条可照做的改进提示
 - `verdict.hits`：命中规则标识，三项全达标时为 `["all_good"]`
 
+## 联调验证（2026-12-18 实测）
+
+用 Python 3.14 + numpy 2.5.3 + flask 离线跑通（合成数据，无需视频/摄像头）：
+
+- 三档端到端：`good`→优秀(100.0)、`ok`→良好(85.0)、`poor`→待改进(60.5)，判定单调符合预期。
+- Flask 冒烟：`/api/health` 200（pose_backend=tasks、thresholds_loaded=true）；三档 POST `/api/analyze` 均 200 且 `degraded=false`、`source=synthetic`；`GET /api/history` 返回 3 条；`GET /api/result` 返回最新一条；空 JSON 请求返回 400 `no_file`。
+
 ## 已知未验证项
 
-1. 后端整体未启动（缺 A 的 `features.py`、`pose_estimator.py`），所有接口尚未跑通。
-2. `demo=good/ok/poor` 的三档判定尚未验证。
-3. 阈值为初始经验值，未使用 D 的样本标定；`rules.calibrate` 仍是占位实现。
+1. 真实视频链路（上传 mp4 → MediaPipe 逐帧提取 → 判定）尚未实跑：本机原默认 Python 无 numpy，实测用的是 Python 3.14；需在装有 MediaPipe 的机器上用 `data/samples/` 实拍样本补测。
+2. 阈值为初始经验值，未使用 D 的标注样本标定；`labels.csv` 当前只有表头、无样本数据，`rules.calibrate` 仍是占位实现。
