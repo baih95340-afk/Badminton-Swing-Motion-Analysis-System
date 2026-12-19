@@ -1,0 +1,258 @@
+"""姿态估计层：视频 -> 关键点序列；并提供联调用的合成挥拍样本。
+
+职责边界（项目硬规则）：
+- 只产出 (T, 33, 3) 关键点，不做特征计算、不做判定；特征在 features.py，阈值在 thresholds.json。
+- 顶层只依赖 numpy + 标准库：cv2 / mediapipe 全部延迟导入，保证 app.py 能 import 本模块、
+  且 MediaPipe 缺失时能走 degraded 降级（而不是在 import 阶段崩掉）。
+- 不 import cv2 于顶层（算法层可单测）；Python 3.8 兼容；单文件 <= 400 行。
+
+app.py 的调用契约（签名已定死，不可改）：
+- NUM_LANDMARKS = 33
+- BackendUnavailable：MediaPipe / cv2 不可用异常
+- PoseEstimator()：支持 with；._kind ∈ {"legacy", "tasks"}；.close()；
+  .extract_from_video(path) -> (landmarks (T,33,3), fps int)
+- synthesize_swing(quality="good"|"ok"|"poor") -> (landmarks (T,33,3), fps int)
+
+计算口径说明：
+- MediaPipe 归一化坐标 x,y ∈ [0,1]，z 为相对深度；丢失关键点用 nan（不补 0）。
+- 构造时不强制加载 MediaPipe：health 接口据此报告后端状态；真正读取视频时
+  若后端不可用才抛 BackendUnavailable，由 app.py 标记 degraded 并降级合成数据。
+- synthesize_swing 的幅度参数是「合成动作的形状」，用于生成三档样例，不是评分阈值；
+  评分阈值只在 thresholds.json。注意：demo 档位依赖当前阈值，B 重新标定后需同步复核。
+
+运行自测：cd backend && python pose_estimator.py
+"""
+
+import math
+
+import numpy as np
+
+NUM_LANDMARKS = 33
+_DEFAULT_FPS = 30
+
+# MediaPipe Pose 33 关键点索引（与 features.py、任务卡保持一致）
+L_SHOULDER, R_SHOULDER = 11, 12
+L_ELBOW, R_ELBOW = 13, 14
+L_WRIST, R_WRIST = 15, 16
+L_HIP, R_HIP = 23, 24
+
+
+class BackendUnavailable(RuntimeError):
+    """姿态估计后端（cv2 / MediaPipe）不可用；app.py 捕获后降级到合成数据。"""
+
+
+class PoseEstimator:
+    """封装 MediaPipe Pose。构造便宜、不加载模型，close() 释放资源。"""
+
+    def __init__(self, model_asset_path=None):
+        self._model_asset_path = model_asset_path
+        self._mp = None
+        self._pose = None
+        self._kind = "legacy"  # 声明目标后端，符合 health 接口的 legacy/tasks 约定
+        self._probe()
+
+    def _probe(self):
+        """探测 MediaPipe 是否可用、属于 legacy 还是 tasks 后端。"""
+        try:
+            import mediapipe as mp
+        except ImportError:
+            self._mp = None  # 构造成功；extract_from_video 时抛 BackendUnavailable
+            return
+        self._mp = mp
+        solutions = getattr(mp, "solutions", None)
+        if solutions is not None and getattr(solutions, "pose", None) is not None:
+            self._kind = "legacy"
+        else:
+            self._kind = "tasks"
+
+    @property
+    def kind(self):
+        return self._kind
+
+    def close(self):
+        if self._pose is not None:
+            try:
+                self._pose.close()
+            finally:
+                self._pose = None
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        self.close()
+        return False
+
+    def extract_from_video(self, video_path):
+        """读取视频逐帧跑姿态估计，返回 (landmarks (T,33,3), fps)。
+
+        cv2 / mediapipe 均在此处延迟导入。后端缺失或视频打不开时抛异常，
+        交由 app.py 处理（BackendUnavailable 触发 degraded 降级）。
+        """
+        if self._mp is None:
+            raise BackendUnavailable(
+                "MediaPipe 未安装：无法进行真实姿态估计（可 pip install mediapipe，"
+                "按任务卡 D1 死线改用 Python 3.12）"
+            )
+        if self._kind == "tasks":
+            raise BackendUnavailable(
+                "tasks 后端需要 .task 模型文件；请通过 model_asset_path 提供，"
+                "或改用 legacy 后端（mediapipe.solutions.pose）"
+            )
+        try:
+            import cv2
+        except ImportError as exc:
+            raise BackendUnavailable("OpenCV 未安装，无法读取视频：" + str(exc))
+
+        cap = cv2.VideoCapture(str(video_path))
+        if not cap.isOpened():
+            raise ValueError("视频无法打开：" + str(video_path))
+        raw_fps = cap.get(cv2.CAP_PROP_FPS)
+        fps = int(round(raw_fps)) if raw_fps and raw_fps > 0 else _DEFAULT_FPS
+
+        frames = []
+        pose = None
+        try:
+            pose = self._mp.solutions.pose.Pose(
+                static_image_mode=False,
+                model_complexity=1,
+                min_detection_confidence=0.5,
+                min_tracking_confidence=0.5,
+            )
+            while True:
+                ok, frame = cap.read()
+                if not ok:
+                    break
+                rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+                result = pose.process(rgb)
+                lm = getattr(result, "pose_landmarks", None)
+                if lm is not None and len(lm.landmark) == NUM_LANDMARKS:
+                    frames.append(
+                        np.asarray(
+                            [[p.x, p.y, p.z] for p in lm.landmark], dtype=float
+                        )
+                    )
+                else:
+                    frames.append(np.full((NUM_LANDMARKS, 3), np.nan, dtype=float))
+        finally:
+            cap.release()
+            if pose is not None:
+                pose.close()
+
+        if not frames:
+            raise ValueError("视频中没有可读取的帧：" + str(video_path))
+        return np.stack(frames, axis=0), fps
+
+
+# ---------------------------------------------------------------------------
+# 合成挥拍样本：三档联调用，确定性、可复现，不依赖 cv2 / MediaPipe
+# ---------------------------------------------------------------------------
+# 形状参数（非评分阈值）：alpha_span=前臂扫掠度，phi_peak=转体峰度，phi_base=起始转体。
+# good 全达标；ok 幅度达标、转体不足；poor 幅度与转体都不足、仅稳定性达标。
+_QUALITY_SHAPES = {
+    "good": {"alpha_span": 110.0, "phi_peak": 42.0, "phi_base": 8.0},
+    "ok": {"alpha_span": 110.0, "phi_peak": 22.0, "phi_base": 6.0},
+    "poor": {"alpha_span": 50.0, "phi_peak": 12.0, "phi_base": 5.0},
+}
+
+
+def synthesize_swing(quality="good", frames=90, fps=_DEFAULT_FPS):
+    """生成一段右手正手挥拍关键点 (T,33,3) 与 fps。
+
+    quality ∈ {good, ok, poor}；同参数两次调用结果完全一致（可复现）。
+    前臂方位角用 smoothstep 使腕速峰落在中段，对齐击球帧；肩髋分离角峰值同在中段。
+    """
+    if quality not in _QUALITY_SHAPES:
+        raise ValueError(
+            "quality 必须是 good/ok/poor 之一，收到：" + str(quality)
+        )
+    frames = int(frames)
+    if frames < 2:
+        raise ValueError("frames 至少为 2")
+    fps = int(fps)
+    if fps <= 0:
+        fps = _DEFAULT_FPS
+
+    shape = _QUALITY_SHAPES[quality]
+    half = shape["alpha_span"] / 2.0
+    peak = shape["phi_peak"]
+    base = shape["phi_base"]
+
+    lm = np.full((frames, NUM_LANDMARKS, 3), np.nan, dtype=float)
+
+    shoulder = np.array([0.60, 0.45, 0.00])  # 右肩固定
+    beta = math.radians(-55.0)  # 上臂水平朝向（固定）
+    lu, lf = 0.12, 0.13  # 上臂、前臂长
+    elbow = shoulder + lu * np.array([math.cos(beta), 0.0, math.sin(beta)])
+
+    lm[:, L_SHOULDER] = [0.40, 0.45, 0.00]
+    lm[:, R_SHOULDER] = shoulder
+    lm[:, R_ELBOW] = elbow
+    lm[:, L_ELBOW] = [0.32, 0.56, 0.00]
+    lm[:, L_WRIST] = [0.26, 0.66, 0.00]
+
+    mid = (frames - 1) / 2.0
+    for i in range(frames):
+        t = i / float(frames - 1)
+        s = t * t * (3.0 - 2.0 * t)  # smoothstep：中段角速度最大
+        alpha = math.radians(-half + shape["alpha_span"] * s)
+        lm[i, R_WRIST] = elbow + lf * np.array(
+            [math.cos(alpha), 0.0, math.sin(alpha)]
+        )
+
+        phi = math.radians(base + (peak - base) * math.exp(-((i - mid) / (frames / 4.0)) ** 2))
+        hip_c = np.array([0.50, 0.65, 0.00])
+        hip_dir = np.array([math.cos(phi), 0.0, math.sin(phi)])
+        lm[i, L_HIP] = hip_c - 0.07 * hip_dir
+        lm[i, R_HIP] = hip_c + 0.07 * hip_dir
+
+    return lm, fps
+
+
+# ---------------------------------------------------------------------------
+# 自测：不依赖 cv2 / MediaPipe，验证接口契约、确定性与降级路径
+# ---------------------------------------------------------------------------
+def _self_test():
+    assert NUM_LANDMARKS == 33
+    assert issubclass(BackendUnavailable, Exception)
+
+    # 1) 三档形状、确定性
+    out = {}
+    for quality in ("good", "ok", "poor"):
+        lm, fps = synthesize_swing(quality)
+        lm2, fps2 = synthesize_swing(quality)
+        assert lm.shape == (90, 33, 3), lm.shape
+        assert fps == _DEFAULT_FPS == fps2
+        assert np.array_equal(lm, lm2, equal_nan=True), quality + " 必须可复现"
+        assert not np.isnan(lm[:, R_WRIST, :]).any(), quality + " 右腕不应缺失"
+        out[quality] = lm
+
+    # 2) 幅度单调：good/poor 的腕轨迹跨度应有明显差异（用形状本身验证，不碰阈值）
+    def wrist_span(lm):
+        w = lm[:, R_WRIST, :]
+        return float(np.max(w[:, 0]) - np.min(w[:, 0]))
+
+    assert wrist_span(out["good"]) > wrist_span(out["poor"])
+
+    # 3) 降级路径：无 MediaPipe 时构造成功，真正读视频才抛 BackendUnavailable
+    est = PoseEstimator()
+    kind = est._kind
+    assert kind in ("legacy", "tasks"), kind
+    if est._mp is None:  # 本环境未装 mediapipe
+        try:
+            est.extract_from_video("dummy.mp4")
+            raise AssertionError("应抛 BackendUnavailable")
+        except BackendUnavailable:
+            pass
+    with PoseEstimator() as ctx:
+        assert isinstance(ctx, PoseEstimator)
+    est.close()
+
+    print("kind =", kind, "| mediapipe =", est._mp is not None)
+    for quality in ("good", "ok", "poor"):
+        print(quality, "shape =", out[quality].shape)
+    print("self-test passed")
+
+
+if __name__ == "__main__":
+    _self_test()
