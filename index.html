@@ -1,0 +1,400 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>羽毛球挥拍姿态分析</title>
+<style>
+:root{--bg:#f5f7fa;--card:#fff;--ink:#1f2937;--muted:#6b7280;--line:#e5e7eb;--ok:#16a34a;--mid:#d97706;--bad:#dc2626;--accent:#2563eb;--warn-bg:#fef3c7;--warn-ink:#92400e}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.6 system-ui,-apple-system,"Segoe UI",sans-serif}
+.wrap{max-width:860px;margin:24px auto;padding:0 16px}
+h1{font-size:20px;margin:0 0 4px}
+.sub{color:var(--muted);margin:0 0 20px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:18px;margin-bottom:16px}
+.row{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
+button{border:0;border-radius:6px;padding:9px 14px;font-size:14px;cursor:pointer;background:var(--accent);color:#fff}
+button.ghost{background:#eef2ff;color:var(--accent)}
+button:disabled{opacity:.5;cursor:not-allowed}
+input[type=file]{max-width:100%}
+.warn{display:none;background:var(--warn-bg);color:var(--warn-ink);border:1px solid #fcd34d;border-radius:8px;padding:10px 12px;margin-bottom:16px}
+.warn.show{display:block}
+.err{display:none;color:var(--bad);margin-top:10px}
+.err.show{display:block}
+.busy{color:var(--muted);margin-top:10px;min-height:20px}
+.grid{display:grid;grid-template-columns:repeat(3,1fr);gap:10px}
+.metric{background:#f9fafb;border-radius:8px;padding:10px}
+.metric b{display:block;font-size:18px}
+.metric span{color:var(--muted);font-size:12px}
+.bar{height:8px;background:#e5e7eb;border-radius:4px;overflow:hidden;margin-top:6px}
+.bar>i{display:block;height:100%;background:var(--accent)}
+.score{font-size:34px;font-weight:700}
+.level{display:inline-block;padding:2px 10px;border-radius:12px;font-size:13px}
+.level.lv-优秀{background:#dcfce7;color:var(--ok)}
+.level.lv-良好{background:#fef3c7;color:var(--mid)}
+.level.lv-待改进{background:#fee2e2;color:var(--bad)}
+table{width:100%;border-collapse:collapse}
+td,th{padding:6px 8px;border-bottom:1px solid var(--line);text-align:left}
+th{color:var(--muted);font-weight:500}
+ul.tips{margin:0;padding-left:20px}
+canvas{width:100%;height:160px;border:1px solid var(--line);border-radius:8px;margin-top:8px}
+.legend{font-size:12px;color:var(--muted)}
+#selftest-out{white-space:pre-wrap;font:12px/1.5 ui-monospace,monospace;margin-top:8px}
+#replay{height:240px}
+.hitem{padding:8px 6px;border-bottom:1px solid var(--line);cursor:pointer}.hitem:hover{background:#f9fafb}
+</style>
+</head>
+<body>
+<div class="wrap">
+<h1>羽毛球挥拍姿态分析</h1>
+<p class="sub">上传一段挥拍视频，或用 demo 样本查看判定结果与改进提示。仅支持右手正手、单人入镜。</p>
+
+<div id="warn" class="warn"></div>
+
+<div class="card">
+  <div class="row">
+    <input id="file" type="file" accept=".mp4,.mov,.avi,.mkv,.webm">
+    <button id="btn-upload">上传并分析</button>
+  </div>
+  <div class="row" style="margin-top:12px">
+    <span style="color:var(--muted)">或用合成样本联调：</span>
+    <button class="ghost" data-demo="good">demo 优秀</button>
+    <button class="ghost" data-demo="ok">demo 良好</button>
+    <button class="ghost" data-demo="poor">demo 待改进</button>
+  </div>
+  <div id="busy" class="busy"></div>
+  <div id="err" class="err"></div>
+</div>
+
+<div id="panel" class="card" style="display:none">
+  <div class="row" style="justify-content:space-between">
+    <div><span class="score" id="score">--</span><span style="color:var(--muted)"> / 100</span></div>
+    <span id="level" class="level"></span>
+  </div>
+  <div id="dims" class="grid" style="margin-top:12px"></div>
+  <h3 style="font-size:15px;margin:20px 0 8px">量化特征</h3>
+  <table><thead><tr><th>特征</th><th>数值</th><th>达标线</th></tr></thead><tbody id="feat"></tbody></table>
+  <h3 style="font-size:15px;margin:20px 0 8px">角度曲线</h3>
+  <canvas id="curve" width="800" height="160"></canvas>
+  <div class="legend">肘角（蓝）/ 肩髋分离角（橙）；无效帧已跳过。击球帧：<span id="impact">--</span></div>
+  <h3 style="font-size:15px;margin:20px 0 8px">动作回放（按特征序列重建的示意动画，非真实骨架叠加）</h3>
+  <canvas id="replay" width="400" height="240"></canvas>
+  <div class="row" style="margin-top:8px">
+    <button class="ghost" id="btn-play">播放</button>
+    <input id="replay-range" type="range" min="0" max="0" value="0" style="flex:1">
+    <span id="replay-frame" class="legend">0 / 0</span>
+  </div>
+  <h3 style="font-size:15px;margin:20px 0 8px">改进提示</h3>
+  <ul id="tips" class="tips"></ul>
+  <div class="legend" id="video-meta" style="margin-top:12px"></div>
+</div>
+
+<div class="card">
+  <div class="row" style="justify-content:space-between"><h3 style="font-size:15px;margin:0">最近分析</h3><button class="ghost" id="btn-clear">清空历史</button></div>
+  <div id="history"></div>
+</div>
+
+<div class="card">
+  <button class="ghost" id="btn-self">运行本地自测（mock，不发真请求）</button>
+  <div id="selftest-out"></div>
+</div>
+</div>
+
+<script>
+"use strict";
+var API = "http://127.0.0.1:5000";
+// 特征键名与达标线固定；达标线仅用于展示，判定阈值以后端 thresholds.json 为准
+var FEATURE_KEYS = [
+  ["swing_arc", "挥拍扫掠角", "°", 90],
+  ["elbow_change", "肘伸展变化", "°", 55],
+  ["hip_shoulder_sep", "击球肩髋分离角", "°", 30],
+  ["rotation_amp", "转体幅度", "°", 32],
+  ["stability", "稳定性", "", 0.78]
+];
+var DIM_KEYS = [["amplitude", "幅度"], ["rotation", "转体"], ["stability", "稳定性"]];
+// 三档 demo：来自真实后端对 A 合成样本的响应（确定性、可复现），标注为合成数据
+var DEMO_DATA = {"good":{"degraded":false,"features":{"elbow_change":110.0,"hip_shoulder_sep":41.98,"impact_frame":45,"rotation_amp":33.3,"stability":0.999,"swing_arc":110.0},"note":"","series":{"elbow":[180.0,179.9587,179.8359,179.6335,179.3534,178.9975,178.5676,178.0656,177.4935,176.8529,176.1459,175.3743,174.54,173.6448,172.6907,171.6794,170.6129,169.4931,168.3217,167.1007,165.832,164.5174,163.1588,161.7581,160.3171,158.8377,157.3218,155.7713,154.188,152.5738,150.9306,149.2603,147.5646,145.8456,144.105,142.3448,140.5668,138.7728,136.9649,135.1447,133.3143,131.4754,129.63,127.7798,125.9269,124.0731,122.2202,120.37,118.5246,116.6857,114.8553,113.0351,111.2272,109.4332,107.6552,105.895,104.1544,102.4354,100.7397,99.0694,97.4262,95.812,94.2287,92.6782,91.1623,89.6829,88.2419,86.8412,85.4826,84.168,82.8993,81.6783,80.5069,79.3871,78.3206,77.3093,76.3552,75.46,74.6257,73.8541,73.1471,72.5065,71.9344,71.4324,71.0025,70.6466,70.3665,70.1641,70.0413,70.0],"shoulder_hip":[8.6803,8.8094,8.9593,9.1325,9.3316,9.5595,9.8193,10.114,10.4467,10.8207,11.239,11.7046,12.2204,12.7892,13.4131,14.0943,14.834,15.6334,16.4926,17.4113,18.3883,19.4215,20.5079,21.6436,22.8238,24.0426,25.2932,26.5677,27.8575,29.1532,30.4446,31.721,32.9711,34.1834,35.3463,36.4483,37.478,38.4245,39.2776,40.0279,40.6668,41.1872,41.5828,41.8492,41.9832,41.9832,41.8492,41.5828,41.1872,40.6668,40.0279,39.2776,38.4245,37.478,36.4483,35.3463,34.1834,32.9711,31.721,30.4446,29.1532,27.8575,26.5677,25.2932,24.0426,22.8238,21.6436,20.5079,19.4215,18.3883,17.4113,16.4926,15.6334,14.834,14.0943,13.4131,12.7892,12.2204,11.7046,11.239,10.8207,10.4467,10.114,9.8193,9.5595,9.3316,9.1325,8.9593,8.8094,8.6803],"wrist_speed":[null,0.0028,0.0084,0.0138,0.0191,0.0242,0.0293,0.0342,0.0389,0.0436,0.0481,0.0525,0.0568,0.0609,0.0649,0.0688,0.0726,0.0762,0.0797,0.0831,0.0864,0.0895,0.0925,0.0953,0.0981,0.1007,0.1032,0.1055,0.1078,0.1099,0.1118,0.1137,0.1154,0.117,0.1185,0.1198,0.121,0.1221,0.1231,0.1239,0.1246,0.1252,0.1256,0.1259,0.1261,0.1262,0.1261,0.1259,0.1256,0.1252,0.1246,0.1239,0.1231,0.1221,0.121,0.1198,0.1185,0.117,0.1154,0.1137,0.1118,0.1099,0.1078,0.1055,0.1032,0.1007,0.0981,0.0953,0.0925,0.0895,0.0864,0.0831,0.0797,0.0762,0.0726,0.0688,0.0649,0.0609,0.0568,0.0525,0.0481,0.0436,0.0389,0.0342,0.0293,0.0242,0.0191,0.0138,0.0084,0.0028]},"source":"synthetic","verdict":{"dimensions":{"amplitude":100.0,"rotation":100.0,"stability":100.0},"hits":["all_good"],"level":"优秀","tips":["幅度、转体、稳定性三项都达标，动作结构完整，继续保持。","按引拍-击球-随挥的完整节奏重复练习后再测"],"total":100.0},"video":{"duration_sec":3.0,"fps":30,"frames":90,"name":"合成样本_good"}},"ok":{"degraded":false,"features":{"elbow_change":110.0,"hip_shoulder_sep":21.99,"impact_frame":45,"rotation_amp":15.67,"stability":0.999,"swing_arc":110.0},"note":"","series":{"elbow":[180.0,179.9587,179.8359,179.6335,179.3534,178.9975,178.5676,178.0656,177.4935,176.8529,176.1459,175.3743,174.54,173.6448,172.6907,171.6794,170.6129,169.4931,168.3217,167.1007,165.832,164.5174,163.1588,161.7581,160.3171,158.8377,157.3218,155.7713,154.188,152.5738,150.9306,149.2603,147.5646,145.8456,144.105,142.3448,140.5668,138.7728,136.9649,135.1447,133.3143,131.4754,129.63,127.7798,125.9269,124.0731,122.2202,120.37,118.5246,116.6857,114.8553,113.0351,111.2272,109.4332,107.6552,105.895,104.1544,102.4354,100.7397,99.0694,97.4262,95.812,94.2287,92.6782,91.1623,89.6829,88.2419,86.8412,85.4826,84.168,82.8993,81.6783,80.5069,79.3871,78.3206,77.3093,76.3552,75.46,74.6257,73.8541,73.1471,72.5065,71.9344,71.4324,71.0025,70.6466,70.3665,70.1641,70.0413,70.0],"shoulder_hip":[6.3201,6.3809,6.4514,6.5329,6.6266,6.7339,6.8561,6.9948,7.1514,7.3274,7.5242,7.7433,7.9861,8.2537,8.5474,8.8679,9.216,9.5922,9.9965,10.4289,10.8886,11.3748,11.8861,12.4205,12.9759,13.5495,14.138,14.7377,15.3447,15.9545,16.5622,17.1628,17.7511,18.3216,18.8689,19.3874,19.872,20.3174,20.7189,21.072,21.3726,21.6175,21.8037,21.929,21.9921,21.9921,21.929,21.8037,21.6175,21.3726,21.072,20.7189,20.3174,19.872,19.3874,18.8689,18.3216,17.7511,17.1628,16.5622,15.9545,15.3447,14.7377,14.138,13.5495,12.9759,12.4205,11.8861,11.3748,10.8886,10.4289,9.9965,9.5922,9.216,8.8679,8.5474,8.2537,7.9861,7.7433,7.5242,7.3274,7.1514,6.9948,6.8561,6.7339,6.6266,6.5329,6.4514,6.3809,6.3201],"wrist_speed":[null,0.0028,0.0084,0.0138,0.0191,0.0242,0.0293,0.0342,0.0389,0.0436,0.0481,0.0525,0.0568,0.0609,0.0649,0.0688,0.0726,0.0762,0.0797,0.0831,0.0864,0.0895,0.0925,0.0953,0.0981,0.1007,0.1032,0.1055,0.1078,0.1099,0.1118,0.1137,0.1154,0.117,0.1185,0.1198,0.121,0.1221,0.1231,0.1239,0.1246,0.1252,0.1256,0.1259,0.1261,0.1262,0.1261,0.1259,0.1256,0.1252,0.1246,0.1239,0.1231,0.1221,0.121,0.1198,0.1185,0.117,0.1154,0.1137,0.1118,0.1099,0.1078,0.1055,0.1032,0.1007,0.0981,0.0953,0.0925,0.0895,0.0864,0.0831,0.0797,0.0762,0.0726,0.0688,0.0649,0.0609,0.0568,0.0525,0.0481,0.0436,0.0389,0.0342,0.0293,0.0242,0.0191,0.0138,0.0084,0.0028]},"source":"synthetic","verdict":{"dimensions":{"amplitude":100.0,"rotation":62.4,"stability":100.0},"hits":["low_rotation"],"level":"良好","tips":["击球时髋部先于肩部转动，用转体带动手臂","击球瞬间让肩线跟随髋线一起转正"],"total":85.0},"video":{"duration_sec":3.0,"fps":30,"frames":90,"name":"合成样本_ok"}},"poor":{"degraded":false,"features":{"elbow_change":50.0,"hip_shoulder_sep":12.0,"impact_frame":45,"rotation_amp":6.86,"stability":0.999,"swing_arc":50.0},"note":"","series":{"elbow":[150.0,149.9812,149.9254,149.8334,149.7061,149.5443,149.3489,149.1207,148.8607,148.5695,148.2481,147.8974,147.5182,147.1113,146.6776,146.2179,145.7331,145.2241,144.6917,144.1367,143.56,142.9625,142.3449,141.7082,141.0532,140.3808,139.6917,138.987,138.2673,137.5336,136.7867,136.0274,135.2567,134.4753,133.6841,132.884,132.0758,131.2604,130.4386,129.6112,128.7792,127.9434,127.1045,126.2636,125.4213,124.5787,123.7364,122.8955,122.0566,121.2208,120.3888,119.5614,118.7396,117.9242,117.116,116.3159,115.5247,114.7433,113.9726,113.2133,112.4664,111.7327,111.013,110.3083,109.6192,108.9468,108.2918,107.6551,107.0375,106.44,105.8633,105.3083,104.7759,104.2669,103.7821,103.3224,102.8887,102.4818,102.1026,101.7519,101.4305,101.1393,100.8793,100.6511,100.4557,100.2939,100.1666,100.0746,100.0188,100.0],"shoulder_hip":[5.1401,5.1666,5.1975,5.2332,5.2741,5.3211,5.3746,5.4352,5.5037,5.5807,5.6668,5.7627,5.8689,5.986,6.1145,6.2547,6.407,6.5716,6.7485,6.9376,7.1388,7.3515,7.5752,7.809,8.052,8.3029,8.5604,8.8228,9.0883,9.3551,9.621,9.8837,10.1411,10.3907,10.6301,10.857,11.069,11.2639,11.4395,11.594,11.7255,11.8327,11.9141,11.969,11.9965,11.9965,11.969,11.9141,11.8327,11.7255,11.594,11.4395,11.2639,11.069,10.857,10.6301,10.3907,10.1411,9.8837,9.621,9.3551,9.0883,8.8228,8.5604,8.3029,8.052,7.809,7.5752,7.3515,7.1388,6.9376,6.7485,6.5716,6.407,6.2547,6.1145,5.986,5.8689,5.7627,5.6668,5.5807,5.5037,5.4352,5.3746,5.3211,5.2741,5.2332,5.1975,5.1666,5.1401],"wrist_speed":[null,0.0013,0.0038,0.0063,0.0087,0.011,0.0133,0.0155,0.0177,0.0198,0.0219,0.0239,0.0258,0.0277,0.0295,0.0313,0.033,0.0346,0.0362,0.0378,0.0393,0.0407,0.042,0.0433,0.0446,0.0458,0.0469,0.048,0.049,0.0499,0.0508,0.0517,0.0525,0.0532,0.0539,0.0545,0.055,0.0555,0.0559,0.0563,0.0566,0.0569,0.0571,0.0572,0.0573,0.0574,0.0573,0.0572,0.0571,0.0569,0.0566,0.0563,0.0559,0.0555,0.055,0.0545,0.0539,0.0532,0.0525,0.0517,0.0508,0.0499,0.049,0.048,0.0469,0.0458,0.0446,0.0433,0.042,0.0407,0.0393,0.0378,0.0362,0.0346,0.033,0.0313,0.0295,0.0277,0.0258,0.0239,0.0219,0.0198,0.0177,0.0155,0.0133,0.011,0.0087,0.0063,0.0038,0.0013]},"source":"synthetic","verdict":{"dimensions":{"amplitude":69.7,"rotation":31.6,"stability":100.0},"hits":["low_amplitude","low_rotation"],"level":"待改进","tips":["注意充分后引，击球后完成随挥","手臂过于僵硬，注意伸肘发力","击球时髋部先于肩部转动，用转体带动手臂"],"total":60.5},"video":{"duration_sec":3.0,"fps":30,"frames":90,"name":"合成样本_poor"}}};
+
+function $(id){ return document.getElementById(id); }
+function txt(id, s){ $(id).textContent = s; }
+
+function clearState(){
+  stopReplay();
+  $("warn").className = "warn"; $("warn").textContent = "";
+  $("err").className = "err"; $("err").textContent = "";
+  $("panel").style.display = "none";
+}
+function showError(msg){ $("err").textContent = msg || "分析失败"; $("err").className = "err show"; busy(""); }
+function busy(s){ $("busy").textContent = s || ""; }
+
+// 网络错误 / HTTP 错误统一转成可读文案，不白屏
+function parseResponse(res){
+  if(!res.ok){
+    return res.json().catch(function(){ return {}; }).then(function(d){
+      var m = {
+        no_file:"缺少文件", unsupported_format:"视频格式不支持",
+        backend_unavailable:"姿态估计后端不可用（MediaPipe 未安装）",
+        bad_landmarks:"关键点不足", too_many_frames:"帧数超出上限",
+        no_valid_frames:"画面中未检测到人", analyze_failed:"特征计算失败"
+      };
+      throw new Error((m[d.error] || "服务返回错误") + "（HTTP " + res.status + "）");
+    });
+  }
+  return res.json();
+}
+
+// 渲染函数：输入后端响应对象，输出 DOM。自测复用同一函数。
+function renderResult(data){
+  var f = data.features || {}, v = data.verdict || {}, series = data.series || {};
+
+  // degraded 铁律：合成/降级数据必须显式提示，不得当真实分析展示
+  if(data.degraded === true){
+    $("warn").textContent = "提示：后端姿态估计不可用，本次结果来自合成数据，不能作为真实挥拍分析。原因：" + (data.note || "未知");
+    $("warn").className = "warn show";
+  }
+  if(data.source === "synthetic"){
+    $("warn").textContent = "提示：这是 demo 合成样本，仅用于联调，不是真实分析。";
+    $("warn").className = "warn show";
+  }
+
+  txt("score", typeof v.total === "number" ? v.total.toFixed(1) : "--");
+  var lv = $("level"); lv.textContent = v.level || "--"; lv.className = "level lv-" + (v.level || "");
+
+  var dims = v.dimensions || {};
+  $("dims").innerHTML = "";
+  DIM_KEYS.forEach(function(pair){
+    var val = dims[pair[0]];
+    var d = document.createElement("div"); d.className = "metric";
+    var b = document.createElement("b"); b.textContent = (typeof val === "number" ? val.toFixed(1) : "--");
+    var s = document.createElement("span"); s.textContent = pair[1];
+    var bar = document.createElement("div"); bar.className = "bar";
+    var i = document.createElement("i");
+    i.style.width = (typeof val === "number" ? Math.max(0, Math.min(100, val)) : 0) + "%";
+    bar.appendChild(i); d.appendChild(b); d.appendChild(s); d.appendChild(bar);
+    $("dims").appendChild(d);
+  });
+
+  $("feat").innerHTML = "";
+  FEATURE_KEYS.forEach(function(row){
+    var tr = document.createElement("tr");
+    [row[1], (f[row[0]] != null ? f[row[0]] : "--") + row[2], "≥ " + row[3] + row[2]]
+      .forEach(function(t){ var td = document.createElement("td"); td.textContent = t; tr.appendChild(td); });
+    $("feat").appendChild(tr);
+  });
+  txt("impact", f.impact_frame != null ? f.impact_frame : "--");
+
+  $("tips").innerHTML = "";
+  (v.tips || []).forEach(function(t){ var li = document.createElement("li"); li.textContent = t; $("tips").appendChild(li); });
+
+  var vm = data.video || {};
+  txt("video-meta", "片段：" + (vm.name || "--") + " ｜ 帧数：" + (vm.frames || "--") +
+      " ｜ 时长：" + (vm.duration_sec || "--") + "s ｜ fps：" + (vm.fps || "--") +
+      " ｜ 来源：" + (data.source || "--"));
+  drawCurve(series);
+  initReplay(series);
+  $("panel").style.display = "block";
+}
+
+// series 含 null（无效帧）：跳过，不连线到 0
+function drawCurve(series){
+  var cv = $("curve"), ctx = cv.getContext("2d");
+  ctx.clearRect(0, 0, cv.width, cv.height);
+  [[series.elbow, "#2563eb"], [series.shoulder_hip, "#d97706"]].forEach(function(pair){
+    var arr = pair[0] || [], pts = [];
+    for(var i = 0; i < arr.length; i++){
+      var val = arr[i];
+      if(val === null || val === undefined || !isFinite(val)) continue;
+      pts.push([i, val]);
+    }
+    if(pts.length < 2) return;
+    var lo = Infinity, hi = -Infinity;
+    pts.forEach(function(p){ if(p[1] < lo) lo = p[1]; if(p[1] > hi) hi = p[1]; });
+    if(hi - lo < 1e-6) hi = lo + 1;
+    ctx.strokeStyle = pair[1]; ctx.lineWidth = 1.5; ctx.beginPath();
+    pts.forEach(function(p, k){
+      var x = p[0] / Math.max(1, arr.length - 1) * (cv.width - 8) + 4;
+      var y = cv.height - 8 - (p[1] - lo) / (hi - lo) * (cv.height - 16);
+      if(k === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+    });
+    ctx.stroke();
+  });
+}
+
+// ===== 历史记录：浏览器本地存储，最多 10 条 =====
+var HKEY = "badminton_history_v1";
+function loadHistory(){ try{ return JSON.parse(localStorage.getItem(HKEY)||"[]")||[]; }catch(e){ return []; } }
+function saveHistory(l){ try{ localStorage.setItem(HKEY, JSON.stringify((l||[]).slice(0,10))); }catch(e){} }
+function addHistory(d,label){
+  var l=loadHistory();
+  l.unshift({t:new Date().toLocaleString("zh-CN"),src:d.source||"--",label:label,
+             level:(d.verdict||{}).level||"--",total:(d.verdict||{}).total,snap:d});
+  saveHistory(l); renderHistory();
+}
+function renderHistory(){
+  var box=$("history"); box.innerHTML="";
+  loadHistory().forEach(function(r,i){
+    var e=document.createElement("div"); e.className="hitem";
+    e.textContent="["+i+"] "+r.t+" | "+r.label+" | "+r.level+" | "+
+      (typeof r.total==="number"?r.total.toFixed(1):"--")+" | 来源:"+r.src;
+    e.addEventListener("click",function(){ renderResult(r.snap); });
+    box.appendChild(e);
+  });
+  if(!box.children.length) box.textContent="暂无记录";
+}
+// ===== 动作回放：把 series 角度序列按帧重画成火柴人（示意，非真实骨架）=====
+var RP = { el:[], sh:[], n:0, frame:0, timer:null };
+function forwardFill(a){
+  var out = [], last = null, i, first = null;
+  for(i = 0; i < a.length; i++){
+    var v = a[i];
+    if(v == null || !isFinite(v)) v = last; else last = v;
+    out.push(v);
+  }
+  for(i = 0; i < out.length; i++){ if(out[i] != null){ first = out[i]; break; } }
+  for(i = 0; i < out.length; i++){ if(out[i] == null) out[i] = (first == null ? 0 : first); }
+  return out;
+}
+function stopReplay(){
+  if(RP.timer){ clearInterval(RP.timer); RP.timer = null; }
+  if($("btn-play")) $("btn-play").textContent = "播放";
+}
+function seekReplay(f){
+  if(RP.n < 1) return;
+  RP.frame = Math.max(0, Math.min(RP.n - 1, f));
+  $("replay-range").value = RP.frame;
+  txt("replay-frame", (RP.frame + 1) + " / " + RP.n);
+  drawReplay();
+}
+function initReplay(series){
+  stopReplay();
+  RP.el = forwardFill(series.elbow || []);
+  RP.sh = forwardFill(series.shoulder_hip || []);
+  RP.n = Math.min(RP.el.length, RP.sh.length);
+  RP.frame = 0;
+  $("replay-range").max = Math.max(0, RP.n - 1);
+  $("replay-range").value = 0;
+  txt("replay-frame", RP.n ? "1 / " + RP.n : "0 / 0");
+  drawReplay();
+}
+function drawReplay(){
+  var cv = $("replay");
+  if(!cv) return;
+  var ctx = cv.getContext("2d");
+  ctx.clearRect(0, 0, cv.width, cv.height);
+  if(RP.n < 1) return;
+  var el = RP.el[RP.frame], sh = RP.sh[RP.frame];
+  var cx = cv.width / 2, cy = cv.height - 26;
+  var trunk = -Math.PI / 2 + (sh - 8) / 60 * 0.5;   // 肩髋分离角 → 躯干倾斜
+  var sx = cx + 66 * Math.cos(trunk), sy = cy + 66 * Math.sin(trunk);
+  var phase = RP.frame / Math.max(1, RP.n - 1);
+  var swing = -2.2 + phase * 3.2;                  // 引拍 → 击球 → 随挥
+  var ex = sx + 52 * Math.cos(swing), ey = sy + 52 * Math.sin(swing);
+  var bend = (180 - el) * Math.PI / 180 * 0.8;     // 肘角 → 弯曲
+  var fa = swing + bend;
+  var wx = ex + 46 * Math.cos(fa), wy = ey + 46 * Math.sin(fa);
+  var bx = wx + 30 * Math.cos(fa - 0.25), by = wy + 30 * Math.sin(fa - 0.25);
+  ctx.lineWidth = 3; ctx.lineCap = "round";
+  function seg(x1,y1,x2,y2){ ctx.beginPath(); ctx.moveTo(x1,y1); ctx.lineTo(x2,y2); ctx.stroke(); }
+  ctx.strokeStyle = "#2563eb"; seg(cx,cy,sx,sy); seg(sx,sy,ex,ey); seg(ex,ey,wx,wy);
+  ctx.strokeStyle = "#d97706"; seg(wx,wy,bx,by);
+  ctx.fillStyle = "#2563eb";
+  [[cx,cy],[sx,sy],[ex,ey],[wx,wy]].forEach(function(pt){
+    ctx.beginPath(); ctx.arc(pt[0],pt[1],4,0,Math.PI*2); ctx.fill();
+  });
+}
+function postJSON(body){
+  return fetch(API + "/api/analyze", { method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify(body) }).then(parseResponse);
+}
+function postFile(file){
+  var fd = new FormData(); fd.append("file", file);
+  return fetch(API + "/api/analyze", { method:"POST", body:fd }).then(parseResponse);
+}
+function run(body, label){
+  clearState(); busy("正在分析：" + label + " ...");
+  return body().then(function(data){ busy(""); renderResult(data); addHistory(data, label); }).catch(function(e){
+    var msg = (e && e.message === "Failed to fetch")
+      ? "无法连接分析服务，请确认后端已启动（http://127.0.0.1:5000）"
+      : (e && e.message) || String(e);
+    showError(msg);
+  });
+}
+
+$("btn-upload").addEventListener("click", function(){
+  var file = $("file").files[0];
+  if(!file){ showError("请先选择一个视频文件"); return; }
+  run(function(){ return postFile(file); }, file.name);
+});
+Array.prototype.forEach.call(document.querySelectorAll("[data-demo]"), function(b){
+  b.addEventListener("click", function(){
+    var q = b.getAttribute("data-demo");
+    clearState(); busy("正在载入 demo 合成数据...");
+    setTimeout(function(){
+      var data = DEMO_DATA[q];
+      if(!data){ busy(""); showError("未知的 demo 档位：" + q); return; }
+      busy(""); renderResult(data); addHistory(data, "demo=" + q);   // 内嵌数据，不发网络请求
+    }, 50);
+  });
+});
+
+$("btn-play").addEventListener("click", function(){
+  if(RP.timer){ stopReplay(); return; }
+  if(RP.n < 2) return;
+  $("btn-play").textContent = "暂停";
+  RP.timer = setInterval(function(){
+    if(RP.frame >= RP.n - 1){ stopReplay(); return; }
+    seekReplay(RP.frame + 1);
+  }, 60);
+});
+$("replay-range").addEventListener("input", function(){
+  stopReplay();
+  seekReplay(parseInt(this.value, 10) || 0);
+});
+
+// 本地自测：用 mock 响应喂给 renderResult，验证渲染与 degraded 提示，不发真请求
+function mockResp(level){
+  var tip = level === "优秀" ? "动作结构完整，继续保持。" : "注意充分后引并用转体带动手臂。";
+  return {
+    id:1, source:"synthetic", degraded:false, note:"",
+    video:{name:"mock.mp4", fps:30, frames:90, duration_sec:3.0},
+    features:{swing_arc:110, elbow_change:110, hip_shoulder_sep:41.9,
+              rotation_amp:33.3, stability:0.999, impact_frame:45},
+    series:{elbow:[180, null, 170], shoulder_hip:[10, 12, null], wrist_speed:[0, 1, 2]},
+    verdict:{total: level === "优秀" ? 100 : 85, level:level,
+             dimensions:{amplitude:100, rotation:90, stability:100},
+             tips:[tip, "按引拍-击球-随挥的节奏重复练习。"], hits:[]}
+  };
+}
+$("btn-clear").addEventListener("click", function(){ saveHistory([]); renderHistory(); });
+renderHistory();
+$("btn-self").addEventListener("click", function(){
+  var out = [], n = 0;
+  function ok(cond, label){ n++; out.push((cond ? "PASS " : "FAIL ") + label); }
+  clearState();
+  renderResult(mockResp("优秀"));
+  ok($("score").textContent === "100.0", "总分渲染");
+  ok($("level").textContent === "优秀", "等级渲染");
+  ok($("feat").children.length === 5, "五项特征行");
+  ok($("tips").children.length === 2, "提示条数 2-3");
+  ok($("panel").style.display === "block", "结果面板显示");
+  ok($("warn").className.indexOf("show") >= 0, "合成样本提示条");
+  var deg = mockResp("待改进"); deg.degraded = true; deg.source = "synthetic_fallback";
+  renderResult(deg);
+  ok($("warn").textContent.indexOf("合成数据") >= 0, "degraded 提示条文本");
+  ok($("level").textContent === "待改进", "待改进等级渲染");
+  ok(RP.n === 3, "回放初始化帧数");
+  seekReplay(RP.n - 1);
+  ok(RP.frame === RP.n - 1, "拖到末帧不越界");
+  try{
+    var bakH = localStorage.getItem(HKEY);
+    addHistory(mockResp("优秀"), "selftest");
+    ok(loadHistory().length >= 1, "历史写入");
+    ok($("history").children.length >= 1, "历史列表渲染");
+    if(bakH === null) localStorage.removeItem(HKEY); else localStorage.setItem(HKEY, bakH);
+  }catch(e){ ok(false, "历史存储不可用"); ok(false, "历史存储不可用"); }
+  renderHistory();
+  var fails = out.filter(function(s){ return s.indexOf("FAIL") === 0; }).length;
+  $("selftest-out").textContent = out.join("\n") + "\n" + (n - fails) + "/" + n + " passed（mock 数据，非真实分析）";
+});
+</script>
+</body>
+</html>
