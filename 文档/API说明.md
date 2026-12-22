@@ -1,15 +1,14 @@
 # API 说明（成员 B 交付物）
 
 > 本文只依据项目资产里的 `backend/app.py` 与《分工与任务卡》的「接口速查 / 接口细节」编写。
-> **联调状态（2026-12-18）**：A 已交付 `features.py`、`pose_estimator.py`，后端可启动；合成数据链路已实测通过（见文末）。真实视频链路仍待在装有 MediaPipe 的机器上用 `data/samples/` 实拍样本补测。
-> `demo=good/ok/poor` 三档已实测分别返回优秀 / 良好 / 待改进，符合任务卡验收要求。
+> **联调状态（2026-12-22）**：PR #1 已合入 main，A 的 `features.py`、`pose_estimator.py` 已归入 `backend/`，五接口全部实测通过（见文末）。`demo=good/ok/poor` 三档分别返回优秀 / 良好 / 待改进，符合任务卡验收要求。真实视频链路仍待在装有 MediaPipe 的机器上用 `data/samples/` 实拍样本补测；阈值仍为初始经验值，未复标入库。
 
 ## 基础信息
 
 - 开发地址：`http://127.0.0.1:5000`
 - 跨域：所有响应带 `Access-Control-Allow-Origin: *`
 - 上传大小上限：100 MB
-- 判定规则与阈值：`backend/thresholds.json`（初始经验值，待 D 的标注样本复标）
+- 判定规则与阈值：`backend/thresholds.json`（初始经验值；D 的 18 段样本已到，但特征口径待 A 核查，标定结果未入库，详见文末）
 
 ## 接口清单
 
@@ -150,14 +149,29 @@ HTTP 状态码 404。
 - `verdict.tips`：2–3 条可照做的改进提示
 - `verdict.hits`：命中规则标识，三项全达标时为 `["all_good"]`
 
-## 联调验证（2026-12-18 实测）
+## 联调验证
 
 用 Python 3.14 + numpy 2.5.3 + flask 离线跑通（合成数据，无需视频/摄像头）：
 
-- 三档端到端：`good`→优秀(100.0)、`ok`→良好(85.0)、`poor`→待改进(60.5)，判定单调符合预期。
-- Flask 冒烟：`/api/health` 200（pose_backend=tasks、thresholds_loaded=true）；三档 POST `/api/analyze` 均 200 且 `degraded=false`、`source=synthetic`；`GET /api/history` 返回 3 条；`GET /api/result` 返回最新一条；空 JSON 请求返回 400 `no_file`。
+- **2026-12-18 三档端到端**：`good`→优秀(100.0)、`ok`→良好(85.0)、`poor`→待改进(60.5)，判定单调符合预期；`/api/health` 200（pose_backend=tasks、thresholds_loaded=true）；三档 `/api/analyze` 均 200 且 `degraded=false`、`source=synthetic`。
+- **2026-12-22 main 合并后五接口冒烟**（使用 main 上 `backend/` 全部六个文件，CORS 头 `*`）：
+  - `/api/health` 200（`pose_backend=tasks`）
+  - `/api/analyze` demo 三档 200，优秀 100.0 / 良好 85.0 / 待改进 60.5；空 JSON 400 `no_file`，非法扩展名 400 `unsupported_format`
+  - `/api/analyze_landmarks` 传含 `null` 丢失点的合成关键点 200（`source=landmarks`、`degraded=false`、优秀 100.0）；`<2 帧` / 全空 / `>6000 帧` 分别 400 `bad_landmarks` / `no_valid_frames` / `too_many_frames`
+  - `/api/result` 200 返回最新一条；`/api/history?limit=20` 200 返回 4 条
+  - 前端 `index.html` 当前只调用 `/api/analyze`，与后端契约一致
+
+## 阈值标定状态（2026-12-21 实测，未入库）
+
+D 已交付 18 段样本及 `data/samples/features.csv`（每行含五个固定特征键与 `label_en`），可直接作为 `rules.calibrate(feature_rows, labels)` 的输入；`calibrate` 已实现为 P25 分位数标定。按该批样本跑出的结果**未写入 `thresholds.json`**，原因：
+
+- 优秀组仅 1 条，五个特征全部回退 good+ok 合并组 P25（min：swing_arc 50.79、elbow_change 46.46、hip_shoulder_sep 1.6025、rotation_amp 3.4475、stability 0.897），并产生 5 条小样本告警。
+- 回判准确率从初始阈值的 12/18 降到 7/18，且待改进样本 F03、F10 被误判为优秀。
+- 特征口径存在待核查问题：`hip_shoulder_sep` 全在 0.11–4.78°、`rotation_amp` 全在 1.23–23.79°（远低于初始 30/32）；`swing_arc` 有 3 段 >180°，且待改进样本 F10(190.85°) 高于唯一优秀样本 F17(85.2°)，疑为 ±π 处 `unwrap` 累积。
+
+因此 `thresholds.json` 仍为任务卡初始经验值。等 A 核查特征口径、或补够优秀样本后，再用同一 `calibrate` 复标并回判。
 
 ## 已知未验证项
 
-1. 真实视频链路（上传 mp4 → MediaPipe 逐帧提取 → 判定）尚未实跑：本机原默认 Python 无 numpy，实测用的是 Python 3.14；需在装有 MediaPipe 的机器上用 `data/samples/` 实拍样本补测。
-2. 阈值为初始经验值，未使用 D 的标注样本标定；`labels.csv` 当前只有表头、无样本数据，`rules.calibrate` 仍是占位实现。
+1. 真实视频链路（上传 mp4 → MediaPipe 逐帧提取 → 判定）尚未实跑：本机实测用 Python 3.14；需在装有 MediaPipe 的机器上用 `data/samples/` 实拍样本补测。
+2. 阈值尚未完成有效标定：样本类别不均（待改进 12 / 良好 5 / 优秀 1）且特征口径待核查，当前判定数值基于初始经验值，实验报告需如实写明。
