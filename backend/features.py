@@ -9,8 +9,10 @@
 计算口径（A 负责定义，写在这里便于团队 review）：
 - 关键点索引遵循 MediaPipe Pose 33 与任务卡：左肩 11 右肩 12 / 左肘 13 右肘 14 /
   左腕 15 右腕 16 / 左髋 23 右髋 24。只处理右手正手（用 12/14/16）。
-- shoulder_hip_separation：右肩-左肩 与 右髋-左髋 两条线的三维夹角（含 z）。
-- swing_arc：右前臂（肘->腕）方向向量在水平面 xz 的方位角序列，unwrap 后极差。
+- shoulder_hip_separation：右肩-左肩 与 右髋-左髋 两条线在水平面 xz 的
+  方位角差（0-180 度，绕竖直轴 y），剔除俯仰/侧倾混入；z/x 尺度仍影响该角。
+- swing_arc：右前臂（肘->腕）方向向量在水平面 xz 的方位角序列最大张角
+  （0-180 度），用单位向量最小点积求解，不受 +/-pi 换行抖动累积影响。
 - elbow_change：右肘角（肩-肘-腕）序列极差；引拍弯曲、击球伸展。
 - rotation_amp：肩髋分离角序列极差；hip_shoulder_sep：击球帧处的分离角。
 - impact_frame：右腕速度峰值帧；stability：角度序列二阶抖动/动态范围，1 为平滑。
@@ -63,18 +65,30 @@ def angle_between_vectors(v1, v2):
     return math.degrees(math.acos(cosang))
 
 
-def shoulder_hip_separation(landmarks):
-    """单帧肩髋分离角：右肩-左肩 与 右髋-左髋 两条线的夹角（度，0-180）。
+def _azimuth_xz_vec(vec):
+    """水平面 xz 向量的方位角（弧度）；零向量或非法值返回 nan。"""
+    dx, dz = float(vec[0]), float(vec[2])
+    if not (math.isfinite(dx) and math.isfinite(dz)) or (dx == 0.0 and dz == 0.0):
+        return float("nan")
+    return math.atan2(dz, dx)
 
+
+def shoulder_hip_separation(landmarks):
+    """单帧肩髋分离角：右肩-左肩 与 右髋-左髋 在水平面 xz 的方位角差（度，0-180）。
+
+    只绕竖直轴 y 计转体，剔除俯仰/侧倾混入（z/x 尺度仍影响方位角）；不取反。
     输入 landmarks: np.ndarray (33, 3)；返回 float。
-    验收：两线平行返回 0，垂直返回 90（误差 < 0.01），不取反。
+    验收：两线平行返回 0，垂直返回 90（误差 < 0.01）。
     """
     lm = np.asarray(landmarks, dtype=float)
     if lm.shape != (NUM_LANDMARKS, 3):
         raise ValueError("单帧关键点形状应为 (33, 3)，收到 " + str(lm.shape))
-    shoulder_vec = lm[R_SHOULDER] - lm[L_SHOULDER]
-    hip_vec = lm[R_HIP] - lm[L_HIP]
-    return angle_between_vectors(shoulder_vec, hip_vec)
+    a = _azimuth_xz_vec(lm[R_SHOULDER] - lm[L_SHOULDER])
+    b = _azimuth_xz_vec(lm[R_HIP] - lm[L_HIP])
+    if not (math.isfinite(a) and math.isfinite(b)):
+        return float("nan")
+    diff = abs(math.degrees(a - b)) % 360.0
+    return 360.0 - diff if diff > 180.0 else diff
 
 
 def elbow_angle(landmarks):
@@ -137,6 +151,19 @@ def _smoothness(seq):
     return 1.0 / (1.0 + jitter / span)
 
 
+def _azimuth_span(az_valid):
+    """方位角序列在水平面内的最大张角（度，0-180），无 unwrap 累积误差。
+
+    映射到单位圆后取两两单位向量点积的最小值；分块计算避免 6000 帧大矩阵。
+    """
+    u = np.stack([np.cos(az_valid), np.sin(az_valid)], axis=1)
+    min_dot = 1.0
+    for start in range(0, len(u), 512):
+        block = u[start:start + 512].dot(u.T)
+        min_dot = min(min_dot, float(np.min(block)))
+    return math.degrees(math.acos(max(-1.0, min(1.0, min_dot))))
+
+
 def _range(values):
     values = np.asarray(values, dtype=float)
     values = values[np.isfinite(values)]
@@ -181,15 +208,9 @@ def analyze(landmarks, fps=30):
     if int(np.sum(mask)) < 2:
         raise ValueError("有效帧少于 2 帧，无法计算特征")
 
-    # 扫掠角：unwrap 防止跨 +/-pi 时极差被误算成 360
+    # 扫掠角：水平面方位角最大张角，避免 +/-pi 处 unwrap 抖动累积成 360 度
     az_valid = az[np.isfinite(az)]
-    swing_arc = (
-        float(np.max(np.unwrap(az_valid)) - np.min(np.unwrap(az_valid)))
-        if len(az_valid) >= 2
-        else float("nan")
-    )
-    if math.isfinite(swing_arc):
-        swing_arc = math.degrees(swing_arc)
+    swing_arc = _azimuth_span(az_valid) if len(az_valid) >= 2 else float("nan")
 
     # 击球帧 = 腕速度峰值；全无效时退化到第一个有效帧
     if np.all(np.isnan(speed)):
@@ -279,6 +300,20 @@ def _self_test():
     frame[R_HIP] = frame[L_HIP] + [0.14 * math.cos(angle30), 0.0, 0.14 * math.sin(angle30)]
     sep = shoulder_hip_separation(frame)
     assert abs(sep - 30.0) < 0.01, sep  # 不是 150
+
+    # 2b) 转体口径：水平面 30 度不随髋线俯仰改变
+    yaw = math.radians(30.0)
+    for pitch_deg in (0.0, 20.0, 40.0):
+        p = math.radians(pitch_deg)
+        d = np.array([math.cos(yaw) * math.cos(p), math.sin(p),
+                      math.sin(yaw) * math.cos(p)])
+        frame[L_HIP] = np.array([0.50, 0.65, 0.00]) - 0.07 * d
+        frame[R_HIP] = np.array([0.50, 0.65, 0.00]) + 0.07 * d
+        assert abs(shoulder_hip_separation(frame) - 30.0) < 0.01, pitch_deg
+
+    # 2c) 扫掠角：+/-pi 附近来回穿越不产生 360 度累积
+    az_case = np.radians(np.array([0.0, 170.0, 179.0, -179.0, 0.0]))
+    assert _azimuth_span(az_case) <= 180.01
 
     # 3) analyze 结构化输出 + 确定性 + 无效帧
     lm, fps = _synthesize_swing()
