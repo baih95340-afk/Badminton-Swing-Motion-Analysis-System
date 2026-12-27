@@ -15,8 +15,10 @@ app.py 的调用契约（签名已定死，不可改）：
 
 计算口径说明：
 - MediaPipe 归一化坐标 x,y ∈ [0,1]，z 为相对深度；丢失关键点用 nan（不补 0）。
-- 构造时不强制加载 MediaPipe：health 接口据此报告后端状态；真正读取视频时
-  若后端不可用才抛 BackendUnavailable，由 app.py 标记 degraded 并降级合成数据。
+- 构造时只探测后端、不加载模型：health 接口据此报告后端状态；真正读取视频时
+  若后端或模型不可用才抛 BackendUnavailable，由 app.py 标记 degraded 并降级合成数据。
+- tasks 后端模型来源（按优先级）：model_asset_path 参数、环境变量 POSE_TASK_MODEL、
+  与本文件同目录的 pose_landmarker.task。app.py 无参构造，故需提供后两者之一。
 - synthesize_swing 的幅度参数是「合成动作的形状」，用于生成三档样例，不是评分阈值；
   评分阈值只在 thresholds.json。注意：demo 档位依赖当前阈值，B 重新标定后需同步复核。
 
@@ -24,6 +26,7 @@ app.py 的调用契约（签名已定死，不可改）：
 """
 
 import math
+import os
 
 import numpy as np
 
@@ -41,6 +44,9 @@ class BackendUnavailable(RuntimeError):
     """姿态估计后端（cv2 / MediaPipe）不可用；app.py 捕获后降级到合成数据。"""
 
 
+_DEFAULT_MODEL_NAME = "pose_landmarker.task"
+
+
 class PoseEstimator:
     """封装 MediaPipe Pose。构造便宜、不加载模型，close() 释放资源。"""
 
@@ -48,22 +54,50 @@ class PoseEstimator:
         self._model_asset_path = model_asset_path
         self._mp = None
         self._pose = None
+        self._import_error = None
         self._kind = "legacy"  # 声明目标后端，符合 health 接口的 legacy/tasks 约定
         self._probe()
 
     def _probe(self):
-        """探测 MediaPipe 是否可用、属于 legacy 还是 tasks 后端。"""
+        """探测 MediaPipe 是否可用、属于 legacy 还是 tasks 后端。
+
+        导入阶段任何异常都只记录、不抛出：health 接口据此报告后端状态，
+        真正读取视频时才由 extract_from_video 抛 BackendUnavailable。
+        """
         try:
             import mediapipe as mp
-        except ImportError:
-            self._mp = None  # 构造成功；extract_from_video 时抛 BackendUnavailable
+        except Exception as exc:  # 含 ImportError 及原生依赖加载失败
+            self._mp = None
+            self._import_error = exc
             return
         self._mp = mp
+        self._import_error = None
         solutions = getattr(mp, "solutions", None)
         if solutions is not None and getattr(solutions, "pose", None) is not None:
             self._kind = "legacy"
-        else:
+        elif hasattr(getattr(getattr(mp, "tasks", None), "vision", None), "PoseLandmarker"):
             self._kind = "tasks"
+        else:
+            self._mp = None
+            self._import_error = RuntimeError(
+                "MediaPipe 未暴露 legacy Pose 或 tasks PoseLandmarker"
+            )
+
+    def _resolve_task_model(self):
+        """确定 tasks 后端所需的 .task 模型路径；缺失时给出可操作提示。"""
+        here = os.path.dirname(os.path.abspath(__file__))
+        candidates = (
+            self._model_asset_path,
+            os.environ.get("POSE_TASK_MODEL"),
+            os.path.join(here, _DEFAULT_MODEL_NAME),
+        )
+        for path in candidates:
+            if path and os.path.isfile(path):
+                return os.path.abspath(path)
+        raise BackendUnavailable(
+            "tasks 后端缺少 .task 模型文件：请通过 model_asset_path 传入、"
+            "设置环境变量 POSE_TASK_MODEL，或将 " + _DEFAULT_MODEL_NAME + " 放在 " + here
+        )
 
     @property
     def kind(self):
@@ -72,7 +106,9 @@ class PoseEstimator:
     def close(self):
         if self._pose is not None:
             try:
-                self._pose.close()
+                closer = getattr(self._pose, "close", None)
+                if closer is not None:
+                    closer()
             finally:
                 self._pose = None
 
@@ -86,24 +122,18 @@ class PoseEstimator:
     def extract_from_video(self, video_path):
         """读取视频逐帧跑姿态估计，返回 (landmarks (T,33,3), fps)。
 
-        cv2 / mediapipe 均在此处延迟导入。后端缺失或视频打不开时抛异常，
-        交由 app.py 处理（BackendUnavailable 触发 degraded 降级）。
+        cv2 / mediapipe 均在此处延迟导入。后端或模型不可用时抛 BackendUnavailable，
+        交由 app.py 标记 degraded 并降级合成数据。
         """
         if self._mp is None:
-            raise BackendUnavailable(
-                "MediaPipe 未安装：无法进行真实姿态估计（可 pip install mediapipe，"
-                "按任务卡 D1 死线改用 Python 3.12）"
-            )
-        if self._kind == "tasks":
-            raise BackendUnavailable(
-                "tasks 后端需要 .task 模型文件；请通过 model_asset_path 提供，"
-                "或改用 legacy 后端（mediapipe.solutions.pose）"
-            )
+            reason = str(self._import_error) if self._import_error is not None else "未安装或缺少可用后端"
+            raise BackendUnavailable("MediaPipe 不可用，无法进行真实姿态估计：" + reason)
         try:
             import cv2
         except ImportError as exc:
             raise BackendUnavailable("OpenCV 未安装，无法读取视频：" + str(exc))
 
+        model_path = self._resolve_task_model() if self._kind == "tasks" else None
         cap = cv2.VideoCapture(str(video_path))
         if not cap.isOpened():
             raise ValueError("视频无法打开：" + str(video_path))
@@ -112,32 +142,65 @@ class PoseEstimator:
 
         frames = []
         pose = None
+        timestamp_ms = 0
+        frame_index = 0
         try:
-            pose = self._mp.solutions.pose.Pose(
-                static_image_mode=False,
-                model_complexity=1,
-                min_detection_confidence=0.5,
-                min_tracking_confidence=0.5,
-            )
+            if self._kind == "legacy":
+                pose = self._mp.solutions.pose.Pose(
+                    static_image_mode=False,
+                    model_complexity=1,
+                    min_detection_confidence=0.5,
+                    min_tracking_confidence=0.5,
+                )
+            else:
+                vision = self._mp.tasks.vision
+                options = vision.PoseLandmarkerOptions(
+                    base_options=self._mp.tasks.BaseOptions(model_asset_path=model_path),
+                    running_mode=vision.RunningMode.VIDEO,
+                    num_poses=1,
+                )
+                try:
+                    pose = vision.PoseLandmarker.create_from_options(options)
+                except Exception as exc:
+                    raise BackendUnavailable("tasks 模型加载失败：" + str(exc))
+
             while True:
                 ok, frame = cap.read()
                 if not ok:
                     break
                 rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
-                result = pose.process(rgb)
-                lm = getattr(result, "pose_landmarks", None)
-                if lm is not None and len(lm.landmark) == NUM_LANDMARKS:
+                if self._kind == "legacy":
+                    result = pose.process(rgb)
+                    detected = getattr(result, "pose_landmarks", None)
+                    lm = detected.landmark if detected is not None else None
+                else:
+                    # VIDEO 模式要求时间戳单调递增，用帧号/帧率换算毫秒
+                    cur_ms = int(round(frame_index * 1000.0 / fps))
+                    timestamp_ms = max(cur_ms, timestamp_ms + 1)
+                    mp_image = self._mp.Image(
+                        image_format=self._mp.ImageFormat.SRGB, data=rgb
+                    )
+                    result = pose.detect_for_video(mp_image, timestamp_ms)
+                    # Python 版字段为 pose_landmarks；兼容未来版本的 landmarks
+                    poses = (
+                        getattr(result, "pose_landmarks", None)
+                        or getattr(result, "landmarks", None)
+                        or []
+                    )
+                    lm = poses[0] if poses else None
+                if lm is not None and len(lm) == NUM_LANDMARKS:
                     frames.append(
-                        np.asarray(
-                            [[p.x, p.y, p.z] for p in lm.landmark], dtype=float
-                        )
+                        np.asarray([[p.x, p.y, p.z] for p in lm], dtype=float)
                     )
                 else:
                     frames.append(np.full((NUM_LANDMARKS, 3), np.nan, dtype=float))
+                frame_index += 1
         finally:
             cap.release()
             if pose is not None:
-                pose.close()
+                closer = getattr(pose, "close", None)
+                if closer is not None:
+                    closer()
 
         if not frames:
             raise ValueError("视频中没有可读取的帧：" + str(video_path))
@@ -247,6 +310,20 @@ def _self_test():
     with PoseEstimator() as ctx:
         assert isinstance(ctx, PoseEstimator)
     est.close()
+
+    # 4) tasks 模型路径：显式不存在的模型必须抛 BackendUnavailable（含可操作提示）
+    est2 = PoseEstimator(model_asset_path="/nonexistent/pose_landmarker.task")
+    try:
+        est2._resolve_task_model()
+        raise AssertionError("应抛 BackendUnavailable")
+    except BackendUnavailable as exc:
+        assert ".task" in str(exc), str(exc)
+    try:
+        est2.extract_from_video("dummy.mp4")
+        raise AssertionError("应抛 BackendUnavailable")
+    except BackendUnavailable:
+        pass
+    est2.close()
 
     print("kind =", kind, "| mediapipe =", est._mp is not None)
     for quality in ("good", "ok", "poor"):
