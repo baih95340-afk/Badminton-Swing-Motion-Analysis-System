@@ -49,11 +49,14 @@ def health():
     probe = PoseEstimator()
     backend = probe._kind
     probe.close()
+    thresholds = load_thresholds()
     return jsonify(
         {
             "status": "ok",
             "pose_backend": backend,
-            "thresholds_loaded": bool(load_thresholds()),
+            "thresholds_loaded": bool(thresholds),
+            # 返回完整配置对象：前端按 h.thresholds.features 读取达标线
+            "thresholds": thresholds,
         }
     )
 
@@ -85,7 +88,7 @@ def api_analyze():
     else:
         upload = request.files.get("file")
         if upload is None or not upload.filename:
-            return jsonify({"error": "no_file", "message": "缺少 file 字段或文件名为空"}), 400
+            return jsonify({"error": "no_file", "message": "请先选择要分析视频文件"}), 400
 
         suffix = Path(upload.filename).suffix.lower()
         if suffix not in ALLOWED_EXT:
@@ -93,7 +96,7 @@ def api_analyze():
                 jsonify(
                     {
                         "error": "unsupported_format",
-                        "message": f"不支持的格式 {suffix}，请上传 {sorted(ALLOWED_EXT)}",
+                        "message": "仅支持 mp4 / mov / avi / mkv / webm 格式的视频",
                     }
                 ),
                 400,
@@ -270,7 +273,7 @@ def api_analyze_landmarks():
             jsonify(
                 {
                     "error": "no_valid_frames",
-                    "message": "接收到的关键点全部为空，请确认摄像头画面中有人",
+                    "message": "未检测到人体，请确保全身入镜后重拍",
                 }
             ),
             400,
@@ -307,7 +310,7 @@ def api_analyze_landmarks():
 def api_result():
     row = latest()
     if row is None:
-        return jsonify({"error": "no_record", "message": "还没有任何分析记录"}), 404
+        return jsonify({"error": "no_record", "message": "暂无分析记录"}), 404
     return jsonify(row)
 
 
