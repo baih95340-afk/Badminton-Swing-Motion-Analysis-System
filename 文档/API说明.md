@@ -1,7 +1,7 @@
 # API 说明（成员 B 交付物）
 
 > 本文只依据项目资产里的 `backend/app.py` 与《分工与任务卡》的「接口速查 / 接口细节」编写。
-> **联调状态（2026-12-26）**：PR #1、#2 已合入 main；P-02/P-09 的 B 侧修复已提交 PR #3（待合并），五接口回归通过。`demo=good/ok/poor` 三档分别返回优秀 / 良好 / 待改进。已用最新算法对 18 段真实视频直接重算特征，但标定回判仍不可用；`thresholds.json` 保持初始经验值。Flask 上传视频链路仍待补测。
+> **联调状态（2026-12-27）**：PR #1–#4 已合入 main；P-02/P-09 的 B 侧修复已生效，main 最新后端五接口回归通过。`demo=good/ok/poor` 三档分别返回优秀 / 良好 / 待改进。D 已按最新算法重算 18 段样本特征（v2），B 复核标定回判仍不可用；`thresholds.json` 保持初始经验值。Flask 真实上传链路仍被 P-01 阻塞。
 
 ## 基础信息
 
@@ -174,22 +174,22 @@ HTTP 状态码 404。
   - `/api/analyze_landmarks` 传含 `null` 丢失点的合成关键点 200（`source=landmarks`、`degraded=false`、优秀 100.0）；`<2 帧` / 全空 / `>6000 帧` 分别 400 `bad_landmarks` / `no_valid_frames` / `too_many_frames`
   - `/api/result` 200 返回最新一条；`/api/history?limit=20` 200 返回 4 条
   - 前端 `index.html` 当前只调用 `/api/analyze`，与后端契约一致
-- **2026-12-26 P-02/P-09 修复回归**（PR #3，待合并）：`/api/health` 新增完整 `thresholds` 对象，五个 `features.*.min` 能被前端 `applyThresholds()` 读取；`no_file` / `unsupported_format` / `no_valid_frames` / `no_record` 四条 `message` 与 `测试用例.md` 逐字一致；demo 三档与 `analyze_landmarks` 原功能无回归。
+- **2026-12-26 P-02/P-09 修复回归**（PR #3/#4，已合并）：`/api/health` 新增完整 `thresholds` 对象，五个 `features.*.min` 能被前端 `applyThresholds()` 读取；`no_file` / `unsupported_format` / `no_valid_frames` / `no_record` 四条 `message` 与 `测试用例.md` 逐字一致；demo 三档与 `analyze_landmarks` 原功能无回归。
+- **2026-12-27 main 最新后端回归**：health 200 且返回五个阈值；空结果 404 `no_record`；demo 三档 200；空文件与错误扩展名 400；全空关键点 400 `no_valid_frames`；result/history 200。
 
-## 阈值标定状态（2026-12-26 真实重算，仍未入库）
+## 阈值标定状态（2026-12-27 D v2 数据复核，仍未入库）
 
-D 已交付 18 段样本及 `data/samples/features.csv`，`rules.calibrate` 已实现为 P25 分位数标定。按旧版 `features.csv` 试算的结果**未写入 `thresholds.json`**：五个特征全部回退 good+ok 合并组 P25，回判准确率从初始阈值的 12/18 降到 7/18。
+`rules.calibrate` 已实现为 P25 分位数标定。旧版 `features.csv` 试算回判为 7/18；2026-12-27 D 已按 main 最新 `backend/features.py` 重算并提交 v2 数据，B 使用该官方 v2 文件再次复核：
 
-2026-12-26 使用 main 最新 `backend/features.py`（水平面 xz 方位角口径与最大张角算法）对样本包内 18 段真实视频重新提取关键点并计算特征：
-
-- 最新 `features.py` 内置自测通过；重算后 `swing_arc` 全部落在 0–180°，旧数据中 3 段 >180° 的现象消失。
-- 转体特征仍偏小：`hip_shoulder_sep` 为 0.04–6.59°，`rotation_amp` 为 1.79–19.34°，与初始阈值 30/32 仍差一个量级。
-- 标签与特征排序仍不一致：待改进组 `swing_arc` 可达 179.96°，高于唯一优秀样本的 80.41°；待改进组 `elbow_change` 可达 124.76°，也高于优秀样本的 35.20°。
-- 用重算后的真实特征再次运行 `calibrate`，五个阈值仍全部回退 good+ok 合并组 P25（50.62 / 43.2525 / 0.285 / 3.195 / 0.8809），产生 5 条小样本告警；回判准确率仅 3/18。因此结果不具可用性，**仍未写入 `thresholds.json`**。
+- 18 段样本的 `swing_arc` 已全部落在 0–180°，旧版 3 段 >180° 的问题消失；但 F10/F16/F18 在 180° 附近饱和，区分度不足。
+- 转体特征仍偏小：`hip_shoulder_sep` 为 0.09–3.66°，`rotation_amp` 为 1.77–23.78°，与初始阈值 30/32 仍差一个量级。
+- 标签与特征排序仍不一致：待改进组 `swing_arc` 可达 179.97°，高于唯一优秀样本 F17 的 85.20°；待改进组 `elbow_change` 可达 116.64°，也高于优秀样本的 40.55°。
+- v2 标定结果全部回退 good+ok 合并组 P25：`swing_arc 50.79`、`elbow_change 46.46`、`hip_shoulder_sep 0.2475`、`rotation_amp 2.99`、`stability 0.8804`，产生 5 条小样本告警。
+- 回判准确率为初始阈值 **12/18**、v2 标定阈值 **3/18**；F03、F06、F10 等待改进样本被标定阈值误判为优秀。因此结果不具可用性，**未写入 `thresholds.json`**。
 
 `thresholds.json` 继续保持任务卡初始经验值。P-05 仍需 A/D 核查转体口径、标签依据并补足优秀样本；在特征与标签可分之前，复标不能作为有效验收结果。
 
 ## 已知未验证项
 
-1. Flask 上传视频链路（上传 mp4 → MediaPipe 逐帧提取 → 判定）尚未通过 `/api/analyze` 实跑；2026-12-26 已用 MediaPipe Tasks 对 18 段真实视频直接提取关键点并调用最新 `features.py`，但未覆盖 Flask 上传、临时文件与存储链路。
+1. Flask 真实上传链路（上传 mp4 → MediaPipe 逐帧提取 → 判定）仍被 P-01 阻塞：当前 `backend/pose_estimator.py` 的 tasks 分支即使传入 `model_asset_path` 也无条件抛 `BackendUnavailable`，必须由 A 实现 tasks 提取；B 单独修改 `app.py` 不能解除阻塞。2026-12-26/27 已完成真实视频直接提特征与规则层复核，但未覆盖 Flask 上传、临时文件与存储链路。
 2. 阈值尚未完成有效标定：样本类别不均（待改进 12 / 良好 5 / 优秀 1）且特征口径待核查，当前判定数值基于初始经验值，实验报告需如实写明。
