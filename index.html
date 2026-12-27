@@ -144,12 +144,12 @@ function parseResponse(res){
   if(!res.ok){
     return res.json().catch(function(){ return {}; }).then(function(d){
       var m = {
-        no_file:"缺少文件", unsupported_format:"视频格式不支持",
+        no_file:"缺少文件", unsupported_format:"仅支持 mp4 / mov / avi / mkv / webm 格式的视频",
         backend_unavailable:"姿态估计后端不可用（MediaPipe 未安装）",
         bad_landmarks:"关键点不足", too_many_frames:"帧数超出上限",
         no_valid_frames:"画面中未检测到人", analyze_failed:"特征计算失败"
       };
-      throw new Error((m[d.error] || "服务返回错误") + "（HTTP " + res.status + "）");
+      throw new Error((m[d.error] || "服务返回错误") + (d.error === "unsupported_format" ? "" : "（HTTP " + res.status + "）"));
     });
   }
   return res.json();
@@ -161,7 +161,7 @@ function renderResult(data){
 
   // degraded 铁律：合成/降级数据必须显式提示，不得当真实分析展示
   if(data.degraded === true){
-    $("warn").textContent = "提示：后端姿态估计不可用，本次结果来自合成数据，不能作为真实挥拍分析。原因：" + (data.note || "未知");
+    $("warn").textContent = "当前为演示数据，非真实视频分析结果。原因：" + (data.note || "未知");
     $("warn").className = "warn show";
   }
   if(data.source === "synthetic"){
@@ -244,7 +244,7 @@ function renderHistory(){
     e.addEventListener("click",function(){ renderResult(r.snap); });
     box.appendChild(e);
   });
-  if(!box.children.length) box.textContent="暂无记录";
+  if(!box.children.length) box.textContent="暂无分析记录";
 }
 // ===== 动作回放：把 series 角度序列按帧重画成火柴人（示意，非真实骨架）=====
 var RP = { el:[], sh:[], n:0, frame:0, timer:null };
@@ -306,7 +306,7 @@ function run(body, label){
   clearState(); busy("正在分析：" + label + " ...");
   return body().then(function(data){ busy(""); renderResult(data); addHistory(data, label); }).catch(function(e){
     var msg = (e && e.message === "Failed to fetch")
-      ? "无法连接分析服务，请确认后端已启动（http://127.0.0.1:5000）"
+      ? "无法连接分析服务，请确认后端已启动后重试"
       : (e && e.message) || String(e);
     showError(msg);
   });
@@ -314,7 +314,7 @@ function run(body, label){
 
 $("btn-upload").addEventListener("click", function(){
   var file = $("file").files[0];
-  if(!file){ showError("请先选择一个视频文件"); return; }
+  if(!file){ showError("请先选择要分析视频文件"); return; }
   run(function(){ return postFile(file); }, file.name);
 });
 Array.prototype.forEach.call(document.querySelectorAll("[data-demo]"), function(b){
@@ -373,7 +373,7 @@ $("btn-self").addEventListener("click", function(){
   ok($("warn").className.indexOf("show") >= 0, "合成样本提示条");
   var deg = mockResp("待改进"); deg.degraded = true; deg.source = "synthetic_fallback";
   renderResult(deg);
-  ok($("warn").textContent.indexOf("合成数据") >= 0, "degraded 提示条文本");
+  ok($("warn").textContent.indexOf("当前为演示数据，非真实视频分析结果") >= 0, "degraded 提示条文本");
   ok($("level").textContent === "待改进", "待改进等级渲染");
   var bakT = THRESH.swing_arc; THRESH.swing_arc = 77;
   renderResult(mockResp("优秀"));
