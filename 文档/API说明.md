@@ -1,7 +1,7 @@
 # API 说明（成员 B 交付物）
 
 > 本文只依据项目资产里的 `backend/app.py` 与《分工与任务卡》的「接口速查 / 接口细节」编写。
-> **联调状态（2026-12-22）**：PR #1 已合入 main，A 的 `features.py`、`pose_estimator.py` 已归入 `backend/`，五接口全部实测通过（见文末）。`demo=good/ok/poor` 三档分别返回优秀 / 良好 / 待改进，符合任务卡验收要求。真实视频链路仍待在装有 MediaPipe 的机器上用 `data/samples/` 实拍样本补测；阈值仍为初始经验值，未复标入库。
+> **联调状态（2026-12-26）**：PR #1、#2 已合入 main；P-02/P-09 的 B 侧修复已提交 PR #3（待合并），五接口回归通过。`demo=good/ok/poor` 三档分别返回优秀 / 良好 / 待改进。已用最新算法对 18 段真实视频直接重算特征，但标定回判仍不可用；`thresholds.json` 保持初始经验值。Flask 上传视频链路仍待补测。
 
 ## 基础信息
 
@@ -14,7 +14,7 @@
 
 | 接口 | 方法 | 用途 |
 | --- | --- | --- |
-| `/api/health` | GET | 探活，返回 MediaPipe 后端状态与阈值是否加载 |
+| `/api/health` | GET | 探活，返回 MediaPipe 后端状态、阈值加载状态与完整阈值配置 |
 | `/api/analyze` | POST | 上传视频，或请求合成样本（联调用） |
 | `/api/analyze_landmarks` | POST | 实时模式：前端传关键点，后端算特征与判定 |
 | `/api/result` | GET | 最近一次分析结果 |
@@ -28,11 +28,25 @@
 {
   "status": "ok",
   "pose_backend": "legacy",
-  "thresholds_loaded": true
+  "thresholds_loaded": true,
+  "thresholds": {
+    "features": {
+      "swing_arc": {"min": 90, "unit": "deg", "direction": "gte"},
+      "elbow_change": {"min": 55, "unit": "deg", "direction": "gte"},
+      "hip_shoulder_sep": {"min": 30, "unit": "deg", "direction": "gte"},
+      "rotation_amp": {"min": 32, "unit": "deg", "direction": "gte"},
+      "stability": {"min": 0.78, "unit": "0-1", "direction": "gte"}
+    },
+    "weights": {"amplitude": 0.4, "rotation": 0.4, "stability": 0.2},
+    "subweights": {
+      "amplitude": {"swing_arc": 0.6, "elbow_change": 0.4},
+      "rotation": {"hip_shoulder_sep": 0.55, "rotation_amp": 0.45}
+    }
+  }
 }
 ```
 
-`pose_backend` 取值为 `legacy` 或 `tasks`。
+`pose_backend` 取值为 `legacy` 或 `tasks`。`thresholds` 返回 `backend/thresholds.json` 的完整对象；前端按 `h.thresholds.features` 读取五个 `min`，用于展示达标线。
 
 ## 2. POST /api/analyze
 
@@ -47,8 +61,8 @@ application/json       {"demo": "good"}    # good / ok / poor，联调用，不�
 
 | 状态码 | error | 含义 |
 | --- | --- | --- |
-| 400 | `no_file` | 缺少 file 字段或文件名为空 |
-| 400 | `unsupported_format` | 扩展名不在白名单 |
+| 400 | `no_file` | `message`：请先选择要分析视频文件 |
+| 400 | `unsupported_format` | `message`：仅支持 mp4 / mov / avi / mkv / webm 格式的视频 |
 | 503 | `backend_unavailable` | MediaPipe 不可用 |
 
 **degraded 铁律**：MediaPipe 缺失时接口会降级到合成数据并在响应里标
@@ -79,7 +93,7 @@ application/json       {"demo": "good"}    # good / ok / poor，联调用，不�
 | --- | --- | --- |
 | 400 | `bad_landmarks` | landmarks 少于 2 帧 |
 | 400 | `too_many_frames` | 超过 6000 帧 |
-| 400 | `no_valid_frames` | 画面里没有人 |
+| 400 | `no_valid_frames` | `message`：未检测到人体，请确保全身入镜后重拍 |
 | 400 | `analyze_failed` | 特征计算抛出异常 |
 
 ## 4. GET /api/result
@@ -87,7 +101,7 @@ application/json       {"demo": "good"}    # good / ok / poor，联调用，不�
 返回最近一次分析结果；无记录时：
 
 ```json
-{"error": "no_record", "message": "还没有任何分析记录"}
+{"error": "no_record", "message": "暂无分析记录"}
 ```
 
 HTTP 状态码 404。
@@ -160,18 +174,22 @@ HTTP 状态码 404。
   - `/api/analyze_landmarks` 传含 `null` 丢失点的合成关键点 200（`source=landmarks`、`degraded=false`、优秀 100.0）；`<2 帧` / 全空 / `>6000 帧` 分别 400 `bad_landmarks` / `no_valid_frames` / `too_many_frames`
   - `/api/result` 200 返回最新一条；`/api/history?limit=20` 200 返回 4 条
   - 前端 `index.html` 当前只调用 `/api/analyze`，与后端契约一致
+- **2026-12-26 P-02/P-09 修复回归**（PR #3，待合并）：`/api/health` 新增完整 `thresholds` 对象，五个 `features.*.min` 能被前端 `applyThresholds()` 读取；`no_file` / `unsupported_format` / `no_valid_frames` / `no_record` 四条 `message` 与 `测试用例.md` 逐字一致；demo 三档与 `analyze_landmarks` 原功能无回归。
 
-## 阈值标定状态（2026-12-21 实测，未入库）
+## 阈值标定状态（2026-12-26 真实重算，仍未入库）
 
-D 已交付 18 段样本及 `data/samples/features.csv`（每行含五个固定特征键与 `label_en`），可直接作为 `rules.calibrate(feature_rows, labels)` 的输入；`calibrate` 已实现为 P25 分位数标定。按该批样本跑出的结果**未写入 `thresholds.json`**，原因：
+D 已交付 18 段样本及 `data/samples/features.csv`，`rules.calibrate` 已实现为 P25 分位数标定。按旧版 `features.csv` 试算的结果**未写入 `thresholds.json`**：五个特征全部回退 good+ok 合并组 P25，回判准确率从初始阈值的 12/18 降到 7/18。
 
-- 优秀组仅 1 条，五个特征全部回退 good+ok 合并组 P25（min：swing_arc 50.79、elbow_change 46.46、hip_shoulder_sep 1.6025、rotation_amp 3.4475、stability 0.897），并产生 5 条小样本告警。
-- 回判准确率从初始阈值的 12/18 降到 7/18，且待改进样本 F03、F10 被误判为优秀。
-- 特征口径存在待核查问题：`hip_shoulder_sep` 全在 0.11–4.78°、`rotation_amp` 全在 1.23–23.79°（远低于初始 30/32）；`swing_arc` 有 3 段 >180°，且待改进样本 F10(190.85°) 高于唯一优秀样本 F17(85.2°)，疑为 ±π 处 `unwrap` 累积。
+2026-12-26 使用 main 最新 `backend/features.py`（水平面 xz 方位角口径与最大张角算法）对样本包内 18 段真实视频重新提取关键点并计算特征：
 
-因此 `thresholds.json` 仍为任务卡初始经验值。等 A 核查特征口径、或补够优秀样本后，再用同一 `calibrate` 复标并回判。
+- 最新 `features.py` 内置自测通过；重算后 `swing_arc` 全部落在 0–180°，旧数据中 3 段 >180° 的现象消失。
+- 转体特征仍偏小：`hip_shoulder_sep` 为 0.04–6.59°，`rotation_amp` 为 1.79–19.34°，与初始阈值 30/32 仍差一个量级。
+- 标签与特征排序仍不一致：待改进组 `swing_arc` 可达 179.96°，高于唯一优秀样本的 80.41°；待改进组 `elbow_change` 可达 124.76°，也高于优秀样本的 35.20°。
+- 用重算后的真实特征再次运行 `calibrate`，五个阈值仍全部回退 good+ok 合并组 P25（50.62 / 43.2525 / 0.285 / 3.195 / 0.8809），产生 5 条小样本告警；回判准确率仅 3/18。因此结果不具可用性，**仍未写入 `thresholds.json`**。
+
+`thresholds.json` 继续保持任务卡初始经验值。P-05 仍需 A/D 核查转体口径、标签依据并补足优秀样本；在特征与标签可分之前，复标不能作为有效验收结果。
 
 ## 已知未验证项
 
-1. 真实视频链路（上传 mp4 → MediaPipe 逐帧提取 → 判定）尚未实跑：本机实测用 Python 3.14；需在装有 MediaPipe 的机器上用 `data/samples/` 实拍样本补测。
+1. Flask 上传视频链路（上传 mp4 → MediaPipe 逐帧提取 → 判定）尚未通过 `/api/analyze` 实跑；2026-12-26 已用 MediaPipe Tasks 对 18 段真实视频直接提取关键点并调用最新 `features.py`，但未覆盖 Flask 上传、临时文件与存储链路。
 2. 阈值尚未完成有效标定：样本类别不均（待改进 12 / 良好 5 / 优秀 1）且特征口径待核查，当前判定数值基于初始经验值，实验报告需如实写明。
