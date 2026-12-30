@@ -124,7 +124,24 @@ def api_analyze():
                 degraded = True
                 note = str(exc)
 
-        features = analyze(landmarks, fps=fps)
+        # 先判有效帧数（与 /api/analyze_landmarks 一致）：空镜/遮挡等无人视频应返回 400 而非 500
+        landmarks_arr = np.asarray(landmarks)
+        valid_frames = int(np.sum(~np.isnan(landmarks_arr[:, 11, 0])))
+        if valid_frames < 2:
+            return (
+                jsonify(
+                    {
+                        "error": "no_valid_frames",
+                        "message": "未检测到人体，请确保全身入镜后重拍",
+                    }
+                ),
+                400,
+            )
+
+        try:
+            features = analyze(landmarks, fps=fps)
+        except ValueError as exc:
+            return jsonify({"error": "analyze_failed", "message": str(exc)}), 400
         thresholds = load_thresholds()
         verdict = judge(features, thresholds)
 

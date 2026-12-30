@@ -144,12 +144,13 @@ function parseResponse(res){
   if(!res.ok){
     return res.json().catch(function(){ return {}; }).then(function(d){
       var m = {
-        no_file:"缺少文件", unsupported_format:"仅支持 mp4 / mov / avi / mkv / webm 格式的视频",
+        no_file:"请先选择要分析视频文件", unsupported_format:"仅支持 mp4 / mov / avi / mkv / webm 格式的视频",
         backend_unavailable:"姿态估计后端不可用（MediaPipe 未安装）",
         bad_landmarks:"关键点不足", too_many_frames:"帧数超出上限",
-        no_valid_frames:"画面中未检测到人", analyze_failed:"特征计算失败"
+        no_valid_frames:"未检测到人体，请确保全身入镜后重拍", analyze_failed:"特征计算失败"
       };
-      throw new Error((m[d.error] || "服务返回错误") + (d.error === "unsupported_format" ? "" : "（HTTP " + res.status + "）"));
+      var plain = (d.error === "unsupported_format" || d.error === "no_valid_frames");
+      throw new Error((m[d.error] || "服务返回错误") + (plain ? "" : "（HTTP " + res.status + "）"));
     });
   }
   return res.json();
@@ -302,9 +303,15 @@ function postFile(file){
   var fd = new FormData(); fd.append("file", file);
   return fetch(API + "/api/analyze", { method:"POST", body:fd }).then(parseResponse);
 }
+function setAnalyzing(on){
+  var up = $("btn-upload");
+  if(up){ up.disabled = !!on; up.textContent = on ? "分析中…" : "上传并分析"; }
+  Array.prototype.forEach.call(document.querySelectorAll("[data-demo]"), function(b){ b.disabled = !!on; });
+}
 function run(body, label){
-  clearState(); busy("正在分析：" + label + " ...");
-  return body().then(function(data){ busy(""); renderResult(data); addHistory(data, label); }).catch(function(e){
+  clearState(); setAnalyzing(true); busy("正在分析：" + label + "（约需 10 秒，请勿关闭页面）…");
+  return body().then(function(data){ setAnalyzing(false); busy(""); renderResult(data); addHistory(data, label); }).catch(function(e){
+    setAnalyzing(false);
     var msg = (e && e.message === "Failed to fetch")
       ? "无法连接分析服务，请确认后端已启动后重试"
       : (e && e.message) || String(e);
