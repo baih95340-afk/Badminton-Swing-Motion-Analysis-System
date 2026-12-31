@@ -53,6 +53,18 @@ _MAX_POSES = 2
 _PEOPLE_CHECK_STRIDE = 5
 
 
+def _ascii_model_path(path):
+    """Windows 下 MediaPipe 打不开非 ASCII 路径：复制到临时目录再加载。"""
+    if os.name != "nt" or str(path).isascii():
+        return path
+    import hashlib, shutil, tempfile
+    name = "pose_%s.task" % hashlib.md5(path.encode("utf-8")).hexdigest()[:10]
+    dst = os.path.join(tempfile.gettempdir(), name)
+    if not os.path.isfile(dst) or os.path.getsize(dst) != os.path.getsize(path):
+        shutil.copyfile(path, dst)
+    return dst
+
+
 class PoseEstimator:
     """封装 MediaPipe Pose。构造便宜、不加载模型，close() 释放资源。"""
 
@@ -98,16 +110,17 @@ class PoseEstimator:
             )
 
     def _resolve_task_model(self):
-        """确定 tasks 后端所需的 .task 模型路径；缺失时给出可操作提示。"""
+        """确定 tasks 模型路径（Windows 中文路径自动转临时英文路径）；缺失时报错。"""
         here = os.path.dirname(os.path.abspath(__file__))
-        candidates = (
-            self._model_asset_path,
-            os.environ.get("POSE_TASK_MODEL"),
-            os.path.join(here, _DEFAULT_MODEL_NAME),
-        )
-        for path in candidates:
+        explicit = self._model_asset_path
+        if explicit:
+            if not os.path.isfile(explicit):
+                raise BackendUnavailable("指定的 tasks 模型不存在：" + str(explicit))
+            return _ascii_model_path(os.path.abspath(explicit))
+        for path in (os.environ.get("POSE_TASK_MODEL"),
+                     os.path.join(here, _DEFAULT_MODEL_NAME)):
             if path and os.path.isfile(path):
-                return os.path.abspath(path)
+                return _ascii_model_path(os.path.abspath(path))
         raise BackendUnavailable(
             "tasks 后端缺少 .task 模型文件：请通过 model_asset_path 传入、"
             "设置环境变量 POSE_TASK_MODEL，或将 " + _DEFAULT_MODEL_NAME + " 放在 " + here
@@ -217,20 +230,12 @@ class PoseEstimator:
                     )
                     result = pose.detect_for_video(mp_image, timestamp_ms)
                     # Python 版字段为 pose_landmarks；兼容未来版本的 landmarks
-                    poses = (
-                        getattr(result, "pose_landmarks", None)
-                        or getattr(result, "landmarks", None)
-                        or []
-                    )
+                    poses = getattr(result, "pose_landmarks", None) or getattr(result, "landmarks", None) or []
                     lm = poses[0] if poses else None
                     if crowd is not None and frame_index % _PEOPLE_CHECK_STRIDE == 0:
                         crowd_ts = max(cur_ms, crowd_ts + 1)
                         crow = crowd.detect_for_video(mp_image, crowd_ts)
-                        n_people = len(
-                            getattr(crow, "pose_landmarks", None)
-                            or getattr(crow, "landmarks", None)
-                            or []
-                        )
+                        n_people = len(getattr(crow, "pose_landmarks", None) or getattr(crow, "landmarks", None) or [])
                         max_people = max(max_people, n_people)
                         checked += 1
                         if n_people > 1:

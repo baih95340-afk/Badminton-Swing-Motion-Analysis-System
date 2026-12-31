@@ -1,0 +1,17 @@
+# 运行产物与本地数据
+__pycache__/
+*.pyc
+data/records.db
+
+# 本地模型与视频：体积大且含个人肖像，不入公开仓库
+*.task
+*.mp4
+*.mov
+*.avi
+*.mkv
+*.webm
+
+# 中间产物与虚拟环境
+output/
+.venv/
+venv/

@@ -48,7 +48,7 @@ pip install -r requirements.txt
 2. **tasks**：使用 `PoseLandmarker`，需要一个 `.task` 模型文件，按以下顺序查找：
    - `PoseEstimator(model_asset_path=...)` 显式传入；
    - 环境变量 `POSE_TASK_MODEL` 指向的路径；
-   - `backend/pose_landmarker.task`（默认位置；**仓库路径含中文时不可用**，见下方 Windows 注意）。
+   - `backend/pose_landmarker.task`（默认位置，推荐；仓库路径含中文时程序会自动处理，见下方 Windows 注意）。
 
 仓库不包含模型文件，请任选其一获取（约 5.6 MB）：
 
@@ -65,13 +65,11 @@ curl -L -o backend/pose_landmarker.task \
 export POSE_TASK_MODEL=/path/to/pose_landmarker.task
 ```
 
-> **Windows 注意**：MediaPipe 的 tasks 后端在 Windows 下打不开含中文的模型路径（会报 `tasks 模型加载失败：Unable to open file at ...`）。如果仓库位于含中文的目录（例如 `D:\大学生活\上课\python\大作业\...`），请把模型复制到纯英文目录，再用环境变量指向它，然后启动后端：
+> **Windows 中文路径兼容**：MediaPipe 的 tasks 后端本身打不开含中文的模型路径（会报 `tasks 模型加载失败：Unable to open file at ...`）。`pose_estimator` 已自动处理：检测到模型路径含非 ASCII 字符（如 `D:\大学生活\上课\python\大作业\...`）时，会先把模型复制到系统临时目录（纯英文路径）再加载。所以**通常无需手动配置**，把模型放到 `backend\pose_landmarker.task` 后直接 `python app.py` 即可。若要放在其它位置，也可用环境变量指定（建议纯英文路径）：
 >
 > ```powershell
-> mkdir "C:\pose_models" -Force | Out-Null
-> Copy-Item "backend\pose_landmarker.task" "C:\pose_models\pose_landmarker.task"
 > cd backend
-> $env:POSE_TASK_MODEL = "C:\pose_models\pose_landmarker.task"
+> $env:POSE_TASK_MODEL = "D:\path\to\pose_landmarker.task"
 > python app.py
 > ```
 >
