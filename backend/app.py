@@ -81,6 +81,7 @@ def api_analyze():
     tmp_path: Path | None = None
     degraded = False
     note = ""
+    quality_meta = {}  # 真实视频的输入质量元数据（亮度/人数），demo 与降级路径为空
 
     if request.is_json and "demo" in (request.json or {}):
         demo = request.json.get("demo", "good")
@@ -116,6 +117,7 @@ def api_analyze():
             try:
                 with PoseEstimator() as est:
                     landmarks, fps = est.extract_from_video(str(tmp_path))
+                    quality_meta = dict(est.last_meta)
                 source = "video"
             except BackendUnavailable as exc:
                 # 降级：接口仍然给出结果，但明确标记，避免被当成真实分析
@@ -138,12 +140,40 @@ def api_analyze():
                 400,
             )
 
+        thresholds = load_thresholds()
+        quality_cfg = thresholds.get("quality") or {}
+
+        # 输入质量 1：画面过暗 —— 亮度来自 pose_estimator.last_meta，阈值在 thresholds.json
+        brightness = quality_meta.get("mean_brightness")
+        bright_min = quality_cfg.get("brightness_min")
+        if brightness is not None and bright_min is not None:
+            if float(brightness) < float(bright_min):
+                return (
+                    jsonify(
+                        {
+                            "error": "low_light",
+                            "message": "画面过暗，无法稳定识别人体关键点，请补光后重拍",
+                        }
+                    ),
+                    400,
+                )
+
         try:
             features = analyze(landmarks, fps=fps)
         except ValueError as exc:
             return jsonify({"error": "analyze_failed", "message": str(exc)}), 400
-        thresholds = load_thresholds()
+
         verdict = judge(features, thresholds)
+
+        # 输入质量 2：多人入镜 —— 不阻断分析，只附提示（主目标取最清晰的一位）
+        warnings = []
+        checked = int(quality_meta.get("people_check_frames") or 0)
+        multi_frames = int(quality_meta.get("multi_frames") or 0)
+        ratio = float(quality_cfg.get("multi_min_ratio", 0.3))
+        if checked > 0 and multi_frames / float(checked) >= ratio:
+            warnings.append(
+                "检测到多人入镜，本次仅分析画面中最清晰的一位；建议单人拍摄"
+            )
 
         record_id = save_record(
             video_name=video_name,
@@ -162,6 +192,7 @@ def api_analyze():
                 fps=fps,
                 features=features,
                 verdict=verdict,
+                warnings=warnings,
             )
         )
     finally:
@@ -182,6 +213,7 @@ def _analysis_payload(
     fps: int,
     features: dict,
     verdict: dict,
+    warnings=None,
 ) -> dict:
     """统一响应结构。
 
@@ -212,6 +244,7 @@ def _analysis_payload(
         },
         "series": features["series"],
         "verdict": verdict,
+        "warnings": list(warnings or []),
     }
 
 

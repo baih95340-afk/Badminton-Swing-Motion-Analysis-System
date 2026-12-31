@@ -41,5 +41,12 @@
       "hip_shoulder_sep": 0.55,
       "rotation_amp": 0.45
     }
+  },
+  "quality": {
+    "_note": "输入质量门控，不参与评分。brightness_min 与 multi_min_ratio 均由采集协议与样本分布确定，代码里不写死。",
+    "brightness_min": 62.2,
+    "_brightness_basis": "18 段正常样本平均亮度均值 124.5（μ=124.5, σ=4.4, 最小 114.9）的 50%；人工压暗样本 abnormal_03_dark 为 29.0",
+    "multi_min_ratio": 0.3,
+    "_people_basis": "每 5 帧抽样一次用 num_poses=2 检测；多帧中不少于 30% 出现 ≥2 人才提示多人。实测：abnormal_02_multi 为 14/20，正常样本 0/20，非挥拍 2/25，空镜 0/39"
   }
 }

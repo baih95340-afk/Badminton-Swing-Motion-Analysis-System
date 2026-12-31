@@ -147,9 +147,10 @@ function parseResponse(res){
         no_file:"请先选择要分析视频文件", unsupported_format:"仅支持 mp4 / mov / avi / mkv / webm 格式的视频",
         backend_unavailable:"姿态估计后端不可用（MediaPipe 未安装）",
         bad_landmarks:"关键点不足", too_many_frames:"帧数超出上限",
-        no_valid_frames:"未检测到人体，请确保全身入镜后重拍", analyze_failed:"特征计算失败"
+        no_valid_frames:"未检测到人体，请确保全身入镜后重拍", analyze_failed:"特征计算失败",
+        low_light:"画面过暗，无法稳定识别人体关键点，请补光后重拍"
       };
-      var plain = (d.error === "unsupported_format" || d.error === "no_valid_frames");
+      var plain = (d.error === "unsupported_format" || d.error === "no_valid_frames" || d.error === "low_light");
       throw new Error((m[d.error] || "服务返回错误") + (plain ? "" : "（HTTP " + res.status + "）"));
     });
   }
@@ -167,6 +168,11 @@ function renderResult(data){
   }
   if(data.source === "synthetic"){
     $("warn").textContent = "提示：这是 demo 合成样本，仅用于联调，不是真实分析。";
+    $("warn").className = "warn show";
+  }
+  // 输入质量提示（如多人入镜）：不阻断分析，黄色提示条说明
+  if(data.degraded !== true && data.source !== "synthetic" && data.warnings && data.warnings.length){
+    $("warn").textContent = data.warnings.join("；");
     $("warn").className = "warn show";
   }
 

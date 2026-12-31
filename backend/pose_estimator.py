@@ -12,6 +12,8 @@ app.py 的调用契约（签名已定死，不可改）：
 - PoseEstimator()：支持 with；._kind ∈ {"legacy", "tasks"}；.close()；
   .extract_from_video(path) -> (landmarks (T,33,3), fps int)
 - synthesize_swing(quality="good"|"ok"|"poor") -> (landmarks (T,33,3), fps int)
+- .last_meta：最近一次 extract_from_video 的输入质量元数据
+  （frames / mean_brightness / max_people / multi_frames），供上层做暗光、多人提示。
 
 计算口径说明：
 - MediaPipe 归一化坐标 x,y ∈ [0,1]，z 为相对深度；丢失关键点用 nan（不补 0）。
@@ -45,6 +47,10 @@ class BackendUnavailable(RuntimeError):
 
 
 _DEFAULT_MODEL_NAME = "pose_landmarker.task"
+# 多人入镜检测：独立检测器 num_poses=2，每 _PEOPLE_CHECK_STRIDE 帧抽样一次；
+# 主链路仍用 num_poses=1，保证特征与历史结果不变。
+_MAX_POSES = 2
+_PEOPLE_CHECK_STRIDE = 5
 
 
 class PoseEstimator:
@@ -56,6 +62,14 @@ class PoseEstimator:
         self._pose = None
         self._import_error = None
         self._kind = "legacy"  # 声明目标后端，符合 health 接口的 legacy/tasks 约定
+        # 最近一次 extract_from_video 的输入质量元数据（亮度、同框人数），
+        # 供 app.py 判断画面过暗 / 多人入镜；不参与特征与评分。
+        self.last_meta = {
+            "frames": 0,
+            "mean_brightness": None,
+            "max_people": 0,
+            "multi_frames": 0,
+        }
         self._probe()
 
     def _probe(self):
@@ -141,8 +155,14 @@ class PoseEstimator:
         fps = int(round(raw_fps)) if raw_fps and raw_fps > 0 else _DEFAULT_FPS
 
         frames = []
+        brightness = []
+        max_people = 0
+        multi_frames = 0
+        checked = 0
         pose = None
+        crowd = None
         timestamp_ms = 0
+        crowd_ts = 0
         frame_index = 0
         try:
             if self._kind == "legacy":
@@ -154,13 +174,26 @@ class PoseEstimator:
                 )
             else:
                 vision = self._mp.tasks.vision
-                options = vision.PoseLandmarkerOptions(
-                    base_options=self._mp.tasks.BaseOptions(model_asset_path=model_path),
-                    running_mode=vision.RunningMode.VIDEO,
-                    num_poses=1,
-                )
                 try:
-                    pose = vision.PoseLandmarker.create_from_options(options)
+                    pose = vision.PoseLandmarker.create_from_options(
+                        vision.PoseLandmarkerOptions(
+                            base_options=self._mp.tasks.BaseOptions(
+                                model_asset_path=model_path
+                            ),
+                            running_mode=vision.RunningMode.VIDEO,
+                            num_poses=1,
+                        )
+                    )
+                    # 第二个检测器只做多人抽样，不参与主目标关键点
+                    crowd = vision.PoseLandmarker.create_from_options(
+                        vision.PoseLandmarkerOptions(
+                            base_options=self._mp.tasks.BaseOptions(
+                                model_asset_path=model_path
+                            ),
+                            running_mode=vision.RunningMode.VIDEO,
+                            num_poses=_MAX_POSES,
+                        )
+                    )
                 except Exception as exc:
                     raise BackendUnavailable("tasks 模型加载失败：" + str(exc))
 
@@ -169,6 +202,8 @@ class PoseEstimator:
                 if not ok:
                     break
                 rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+                # 逐帧平均亮度（0–255），只做输入质量判断，不参与特征计算
+                brightness.append(float(cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY).mean()))
                 if self._kind == "legacy":
                     result = pose.process(rgb)
                     detected = getattr(result, "pose_landmarks", None)
@@ -188,6 +223,18 @@ class PoseEstimator:
                         or []
                     )
                     lm = poses[0] if poses else None
+                    if crowd is not None and frame_index % _PEOPLE_CHECK_STRIDE == 0:
+                        crowd_ts = max(cur_ms, crowd_ts + 1)
+                        crow = crowd.detect_for_video(mp_image, crowd_ts)
+                        n_people = len(
+                            getattr(crow, "pose_landmarks", None)
+                            or getattr(crow, "landmarks", None)
+                            or []
+                        )
+                        max_people = max(max_people, n_people)
+                        checked += 1
+                        if n_people > 1:
+                            multi_frames += 1
                 if lm is not None and len(lm) == NUM_LANDMARKS:
                     frames.append(
                         np.asarray([[p.x, p.y, p.z] for p in lm], dtype=float)
@@ -197,13 +244,23 @@ class PoseEstimator:
                 frame_index += 1
         finally:
             cap.release()
-            if pose is not None:
-                closer = getattr(pose, "close", None)
-                if closer is not None:
-                    closer()
+            for obj in (pose, crowd):
+                if obj is not None:
+                    closer = getattr(obj, "close", None)
+                    if closer is not None:
+                        closer()
 
         if not frames:
             raise ValueError("视频中没有可读取的帧：" + str(video_path))
+        self.last_meta = {
+            "frames": len(frames),
+            "mean_brightness": round(sum(brightness) / len(brightness), 1)
+            if brightness
+            else None,
+            "max_people": max_people,
+            "multi_frames": multi_frames,
+            "people_check_frames": checked,
+        }
         return np.stack(frames, axis=0), fps
 
 
