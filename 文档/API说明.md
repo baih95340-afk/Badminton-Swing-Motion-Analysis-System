@@ -1,7 +1,7 @@
 # API 说明（成员 B 交付物）
 
-> 本文只依据项目资产里的 `backend/app.py` 与《分工与任务卡》的「接口速查 / 接口细节」编写。
-> **联调状态（2026-12-27）**：PR #1–#4 已合入 main；P-02/P-09 的 B 侧修复已生效，main 最新后端五接口回归通过。`demo=good/ok/poor` 三档分别返回优秀 / 良好 / 待改进。D 已按最新算法重算 18 段样本特征（v2），B 复核标定回判仍不可用；`thresholds.json` 保持初始经验值。Flask 真实上传链路仍被 P-01 阻塞。
+> 本文依据远程 `main` 的 `backend/app.py`、《分工与任务卡》与最新测试记录编写。
+> **联调状态（2026-12-31）**：PR #1–#5 已合入 main；P-02/P-09 的 B 侧修复已生效。P-01 已实现 tasks 真实视频提取，D 带模型实测 `source=video`；P-10 空镜/遮挡 5 条用例、P-12 过暗与 P-13 多人提示均已复测通过。B 本次重新运行 main 五接口回归，全部通过。`demo=good/ok/poor` 三档仍分别返回优秀 / 良好 / 待改进。D 的 v2 样本标定回判仍不可用，`thresholds.json` 保持初始经验值；P-05 与 P-11 未解决。
 
 ## 基础信息
 
@@ -41,6 +41,13 @@
     "subweights": {
       "amplitude": {"swing_arc": 0.6, "elbow_change": 0.4},
       "rotation": {"hip_shoulder_sep": 0.55, "rotation_amp": 0.45}
+    },
+    "quality": {
+      "_note": "输入质量门控，不参与评分。",
+      "brightness_min": 62.2,
+      "_brightness_basis": "18 段正常样本平均亮度均值 124.5 的 50%；人工压暗样本为 29.0",
+      "multi_min_ratio": 0.3,
+      "_people_basis": "每 5 帧抽样，多帧中不少于 30% 出现至少 2 人时提示多人"
     }
   }
 }
@@ -63,11 +70,11 @@ application/json       {"demo": "good"}    # good / ok / poor，联调用，不�
 | --- | --- | --- |
 | 400 | `no_file` | `message`：请先选择要分析视频文件 |
 | 400 | `unsupported_format` | `message`：仅支持 mp4 / mov / avi / mkv / webm 格式的视频 |
-| 503 | `backend_unavailable` | MediaPipe 不可用 |
+| 400 | `no_valid_frames` | `message`：未检测到人体，请确保全身入镜后重拍 |
+| 400 | `low_light` | `message`：画面过暗，无法稳定识别人体关键点，请补光后重拍 |
+| 400 | `analyze_failed` | 特征计算失败，`message` 返回具体原因 |
 
-**degraded 铁律**：MediaPipe 缺失时接口会降级到合成数据并在响应里标
-`degraded: true`、`source: "synthetic_fallback"`、`note` 写明原因。
-前端必须显示提示条，**不能把降级结果当真实分析展示**。
+**degraded 铁律**：`/api/analyze` 捕获到 `BackendUnavailable` 时会降级到合成数据，仍返回 HTTP 200，并在响应里标 `degraded: true`、`source: "synthetic_fallback"`、`note` 写明原因。前端必须显示提示条，**不能把降级结果当真实分析展示**。全局错误处理中的 503 `backend_unavailable` 仅用于未被上述分支捕获的后端不可用异常。
 
 ## 3. POST /api/analyze_landmarks
 
@@ -151,7 +158,8 @@ HTTP 状态码 404。
     },
     "tips": ["幅度、转体、稳定性三项都达标，动作结构完整，继续保持。"],
     "hits": ["all_good"]
-  }
+  },
+  "warnings": []
 }
 ```
 
@@ -162,6 +170,8 @@ HTTP 状态码 404。
 - `verdict.level`：优秀 / 良好 / 待改进
 - `verdict.tips`：2–3 条可照做的改进提示
 - `verdict.hits`：命中规则标识，三项全达标时为 `["all_good"]`
+- `warnings`：输入质量提示数组；检测到多人入镜时包含“仅分析最清晰一位、建议单人拍摄”，不阻断正常判定
+- `thresholds.quality`：输入质量门控配置，不参与评分；`brightness_min` 用于过暗拦截，`multi_min_ratio` 用于多人提示
 
 ## 联调验证
 
@@ -176,6 +186,8 @@ HTTP 状态码 404。
   - 前端 `index.html` 当前只调用 `/api/analyze`，与后端契约一致
 - **2026-12-26 P-02/P-09 修复回归**（PR #3/#4，已合并）：`/api/health` 新增完整 `thresholds` 对象，五个 `features.*.min` 能被前端 `applyThresholds()` 读取；`no_file` / `unsupported_format` / `no_valid_frames` / `no_record` 四条 `message` 与 `测试用例.md` 逐字一致；demo 三档与 `analyze_landmarks` 原功能无回归。
 - **2026-12-27 main 最新后端回归**：health 200 且返回五个阈值；空结果 404 `no_record`；demo 三档 200；空文件与错误扩展名 400；全空关键点 400 `no_valid_frames`；result/history 200。
+- **2026-12-31 B 最新 main 回归**：health 200 且返回五个特征阈值与 `quality` 配置；空结果 404 `no_record`；demo 三档 200 且等级正确；空文件、错误扩展名、全空关键点、少于 2 帧、超过 6000 帧分别返回约定 400；result/history 200，历史记录数为 3。
+- **2026-12-30 至 12-31 D 复测记录**：P-10 空镜/遮挡上传返回 400 `no_valid_frames`，F1-02、F2-02、F3-02、F4-02、F5-02 通过；P-12 昏暗素材返回 400 `low_light`；P-13 多人素材正常返回结果并带 `warnings`，对应 5 条用例通过。P-01 已由 A 实现 tasks 提取，D 带模型实测 `source=video`。
 
 ## 阈值标定状态（2026-12-27 D v2 数据复核，仍未入库）
 
@@ -189,7 +201,8 @@ HTTP 状态码 404。
 
 `thresholds.json` 继续保持任务卡初始经验值。P-05 仍需 A/D 核查转体口径、标签依据并补足优秀样本；在特征与标签可分之前，复标不能作为有效验收结果。
 
-## 已知未验证项
+## 已知未解决项
 
-1. Flask 真实上传链路（上传 mp4 → MediaPipe 逐帧提取 → 判定）仍被 P-01 阻塞：当前 `backend/pose_estimator.py` 的 tasks 分支即使传入 `model_asset_path` 也无条件抛 `BackendUnavailable`，必须由 A 实现 tasks 提取；B 单独修改 `app.py` 不能解除阻塞。2026-12-26/27 已完成真实视频直接提特征与规则层复核，但未覆盖 Flask 上传、临时文件与存储链路。
-2. 阈值尚未完成有效标定：样本类别不均（待改进 12 / 良好 5 / 优秀 1）且特征口径待核查，当前判定数值基于初始经验值，实验报告需如实写明。
+1. **P-05 阈值标定**：样本类别不均（待改进 12 / 良好 5 / 优秀 1）且特征口径与标签可分性仍待核查；当前判定数值基于初始经验值，实验报告需如实写明。
+2. **P-11 非挥拍识别**：现有腕部抬升高度、腕速与挥拍样本大量重叠，无法仅凭这些特征可靠区分非挥拍视频；需要新增有效挥拍判定特征或动作检测模型，本次未实现，不能将非挥拍误判为正常评级。
+3. **运行环境依赖**：真实视频分析需要 MediaPipe tasks 与 `pose_landmarker_lite.task` 模型；模型文件不入仓库，部署时需按 README 下载并放置。中文模型路径已由 A 实现自动复制到临时英文目录。
