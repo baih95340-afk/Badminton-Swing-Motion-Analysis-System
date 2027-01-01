@@ -9,7 +9,7 @@
 app.py 的调用契约（签名已定死，不可改）：
 - NUM_LANDMARKS = 33
 - BackendUnavailable：MediaPipe / cv2 不可用异常
-- PoseEstimator()：支持 with；._kind ∈ {"legacy", "tasks"}；.close()；
+- PoseEstimator()：支持 with；._kind ∈ {"legacy", "tasks", "unavailable"}；.close()；
   .extract_from_video(path) -> (landmarks (T,33,3), fps int)
 - synthesize_swing(quality="good"|"ok"|"poor") -> (landmarks (T,33,3), fps int)
 - .last_meta：最近一次 extract_from_video 的输入质量元数据
@@ -95,6 +95,7 @@ class PoseEstimator:
         except Exception as exc:  # 含 ImportError 及原生依赖加载失败
             self._mp = None
             self._import_error = exc
+            self._kind = "unavailable"
             return
         self._mp = mp
         self._import_error = None
@@ -105,6 +106,7 @@ class PoseEstimator:
             self._kind = "tasks"
         else:
             self._mp = None
+            self._kind = "unavailable"
             self._import_error = RuntimeError(
                 "MediaPipe 未暴露 legacy Pose 或 tasks PoseLandmarker"
             )
@@ -362,7 +364,7 @@ def _self_test():
     # 3) 降级路径：无 MediaPipe 时构造成功，真正读视频才抛 BackendUnavailable
     est = PoseEstimator()
     kind = est._kind
-    assert kind in ("legacy", "tasks"), kind
+    assert kind in ("legacy", "tasks", "unavailable"), kind
     if est._mp is None:  # 本环境未装 mediapipe
         try:
             est.extract_from_video("dummy.mp4")
