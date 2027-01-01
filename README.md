@@ -82,7 +82,7 @@ cd backend
 python app.py            # 默认监听 http://127.0.0.1:5000
 ```
 
-可以在另一个终端确认：`curl http://127.0.0.1:5000/api/health`，返回中应含 `"thresholds_loaded": true` 与 `"pose_backend": "tasks"`（或 `legacy`）。
+可以在另一个终端确认：`curl http://127.0.0.1:5000/api/health`，返回中应含 `"thresholds_loaded": true` 与 `"pose_backend": "tasks"`（或 `legacy`；MediaPipe 不可用时为 `unavailable`）。
 
 ### 3. 启动前端
 

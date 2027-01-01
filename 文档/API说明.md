@@ -53,7 +53,7 @@
 }
 ```
 
-`pose_backend` 取值为 `legacy` 或 `tasks`。`thresholds` 返回 `backend/thresholds.json` 的完整对象；前端按 `h.thresholds.features` 读取五个 `min`，用于展示达标线。
+`pose_backend` 取值为 `legacy` 或 `tasks`；MediaPipe 导入失败或未暴露可用后端时为 `unavailable`（2027-01-01，`069f61b` 起不再假报 `legacy`）。`thresholds` 返回 `backend/thresholds.json` 的完整对象；前端按 `h.thresholds.features` 读取五个 `min`，用于展示达标线。
 
 ## 2. POST /api/analyze
 
@@ -205,4 +205,4 @@ HTTP 状态码 404。
 
 1. **P-05 阈值标定**：样本类别不均（待改进 12 / 良好 5 / 优秀 1）且特征口径与标签可分性仍待核查；当前判定数值基于初始经验值，实验报告需如实写明。
 2. **P-11 非挥拍识别**：现有腕部抬升高度、腕速与挥拍样本大量重叠，无法仅凭这些特征可靠区分非挥拍视频；需要新增有效挥拍判定特征或动作检测模型，本次未实现，不能将非挥拍误判为正常评级。
-3. **运行环境依赖**：真实视频分析需要 MediaPipe tasks 与 `pose_landmarker_lite.task` 模型；模型文件不入仓库，部署时需按 README 下载并放置。中文模型路径已由 A 实现自动复制到临时英文目录。
+3. **运行环境依赖**：真实视频分析需要 MediaPipe tasks 与 `pose_landmarker_lite.task` 模型；模型文件不入仓库，部署时需按 README 下载并放置。中文模型路径已自动复制到临时英文目录（`42b0e2a` 起，`pose_estimator._ascii_model_path`）。
