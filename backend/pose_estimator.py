@@ -29,6 +29,7 @@ app.py 的调用契约（签名已定死，不可改）：
 
 import math
 import os
+import threading
 
 import numpy as np
 
@@ -251,11 +252,10 @@ class PoseEstimator:
                 frame_index += 1
         finally:
             cap.release()
+            # 本机 MediaPipe 1.5.0 的 close() 会阻塞约 40s（线程回收），放后台线程避免卡住接口
             for obj in (pose, crowd):
                 if obj is not None:
-                    closer = getattr(obj, "close", None)
-                    if closer is not None:
-                        closer()
+                    threading.Thread(target=obj.close, daemon=True).start()
 
         if not frames:
             raise ValueError("视频中没有可读取的帧：" + str(video_path))
